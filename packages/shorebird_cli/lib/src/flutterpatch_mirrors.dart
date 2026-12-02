@@ -5,6 +5,10 @@ import 'dart:io';
 /// Override with env (full URL) to fall back to upstream Shorebird/GitHub:
 /// - [flutterGitUrlEnvKey] → e.g. [officialFlutterGitUrl]
 /// - [engineCdnEnvKey] → e.g. [officialEngineCdnBaseUrl]
+///
+/// When [flutterGitUrl] resolves to the default Gitee mirror, callers should
+/// probe reachability (e.g. `git ls-remote`) and fall back to
+/// [officialFlutterGitUrl] if Gitee is unreachable.
 class FlutterpatchMirrors {
   FlutterpatchMirrors._();
 
@@ -28,12 +32,23 @@ class FlutterpatchMirrors {
   /// FlutterPatch engine proxy (default).
   static const defaultEngineCdnBaseUrl = 'https://engine.flutterpatch.cn';
 
+  /// How long a Gitee reachability probe may take before falling back.
+  static const giteeProbeTimeout = Duration(seconds: 15);
+
   /// Resolved Flutter git URL (env override or [defaultFlutterGitUrl]).
+  ///
+  /// This does not probe the network. Before cloning, probe
+  /// [defaultFlutterGitUrl] (when selected) and fall back to
+  /// [officialFlutterGitUrl] when Gitee is unreachable.
   static String get flutterGitUrl {
     final fromEnv = Platform.environment[flutterGitUrlEnvKey]?.trim();
     if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
     return defaultFlutterGitUrl;
   }
+
+  /// Whether [flutterGitUrl] is the default Gitee mirror (no env override).
+  static bool get usesDefaultGiteeMirror =>
+      flutterGitUrl == defaultFlutterGitUrl;
 
   /// Resolved engine CDN base (no trailing slash).
   static String get engineCdnBaseUrl {

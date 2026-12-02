@@ -76,6 +76,26 @@ void main() {
         ).createSync(recursive: true);
       });
       when(
+        () => git.remoteIsReachable(any()),
+      ).thenAnswer((_) async => true);
+      Future<int> fakeStream(Invocation invocation) async {
+        final args = invocation.positionalArguments[1] as List<dynamic>;
+        // `git clone … <stagingPath>` — create staging so publish can rename.
+        if (args.isNotEmpty && '${args.first}' == 'clone') {
+          Directory('${args.last}').createSync(recursive: true);
+        }
+        return ExitCode.success.code;
+      }
+
+      when(() => process.stream(any(), any())).thenAnswer(fakeStream);
+      when(
+        () => process.stream(
+          any(),
+          any(),
+          workingDirectory: any(named: 'workingDirectory'),
+        ),
+      ).thenAnswer(fakeStream);
+      when(
         () => git.checkout(
           directory: any(named: 'directory'),
           revision: any(named: 'revision'),
@@ -646,10 +666,14 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''');
           () => logger.info(any(that: contains('Default Flutter SDK'))),
         ).called(1);
         verify(
-          () => git.clone(
-            url: ShorebirdFlutter.flutterGitUrl,
-            outputDirectory: any(named: 'outputDirectory'),
-            args: any(named: 'args'),
+          () => process.stream(
+            'git',
+            any(
+              that: containsAll([
+                'clone',
+                ShorebirdFlutter.flutterGitUrl,
+              ]),
+            ),
           ),
         ).called(1);
         expect(targetDirectory.existsSync(), isTrue);
@@ -674,10 +698,47 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''');
           () => logger.info(any(that: contains('incompletely installed'))),
         ).called(1);
         verify(
-          () => git.clone(
-            url: ShorebirdFlutter.flutterGitUrl,
-            outputDirectory: any(named: 'outputDirectory'),
-            args: any(named: 'args'),
+          () => process.stream(
+            'git',
+            any(
+              that: containsAll([
+                'clone',
+                ShorebirdFlutter.flutterGitUrl,
+              ]),
+            ),
+          ),
+        ).called(1);
+      });
+    });
+
+    group('resolveFlutterGitUrl', () {
+      test('uses Gitee when the mirror is reachable', () async {
+        when(() => git.remoteIsReachable(any())).thenAnswer((_) async => true);
+
+        final url = await runWithOverrides(
+          () => shorebirdFlutter.resolveFlutterGitUrl(),
+        );
+
+        expect(url, ShorebirdFlutter.flutterGitUrl);
+        verify(
+          () => progress.complete('Gitee Flutter mirror reachable'),
+        ).called(1);
+      });
+
+      test('falls back to GitHub when Gitee is unreachable', () async {
+        when(() => git.remoteIsReachable(any())).thenAnswer((_) async => false);
+
+        final url = await runWithOverrides(
+          () => shorebirdFlutter.resolveFlutterGitUrl(),
+        );
+
+        expect(
+          url,
+          'https://github.com/shorebirdtech/flutter.git',
+        );
+        verify(
+          () => progress.complete(
+            any(that: contains('falling back to')),
           ),
         ).called(1);
       });
@@ -1040,7 +1101,7 @@ origin/flutter_release/3.10.6''';
           ),
         );
         verifyNever(
-          () => process.run(
+          () => process.stream(
             'flutter',
             any(that: contains('precache')),
             workingDirectory: any(named: 'workingDirectory'),
@@ -1057,14 +1118,13 @@ origin/flutter_release/3.10.6''';
           );
 
           verifyNever(
-            () => git.clone(
-              url: any(named: 'url'),
-              outputDirectory: any(named: 'outputDirectory'),
-              args: any(named: 'args'),
+            () => process.stream(
+              'git',
+              any(that: contains('clone')),
             ),
           );
           verify(
-            () => process.run(
+            () => process.stream(
               'flutter',
               any(that: contains('precache')),
               workingDirectory: targetDirectory.path,
@@ -1076,16 +1136,11 @@ origin/flutter_release/3.10.6''';
 
       test('clones and checks out away from the target directory', () async {
         late String cloneDirectory;
-        when(
-          () => git.clone(
-            url: any(named: 'url'),
-            outputDirectory: any(named: 'outputDirectory'),
-            args: any(named: 'args'),
-          ),
-        ).thenAnswer((invocation) async {
-          cloneDirectory =
-              invocation.namedArguments[#outputDirectory] as String;
+        when(() => process.stream('git', any())).thenAnswer((invocation) async {
+          final args = invocation.positionalArguments[1] as List<dynamic>;
+          cloneDirectory = '${args.last}';
           Directory(cloneDirectory).createSync(recursive: true);
+          return ExitCode.success.code;
         });
 
         await runWithOverrides(
@@ -1150,10 +1205,14 @@ origin/flutter_release/3.10.6''';
           // `flutterpatch cache clean` would have taken this with it.
           expect(otherInstall.existsSync(), isTrue);
           verify(
-            () => git.clone(
-              url: ShorebirdFlutter.flutterGitUrl,
-              outputDirectory: any(named: 'outputDirectory'),
-              args: any(named: 'args'),
+            () => process.stream(
+              'git',
+              any(
+                that: containsAll([
+                  'clone',
+                  ShorebirdFlutter.flutterGitUrl,
+                ]),
+              ),
             ),
           ).called(1);
           expect(targetDirectory.existsSync(), isTrue);
@@ -1506,7 +1565,7 @@ origin/flutter_release/3.10.6''';
             isTrue,
           );
           verify(
-            () => process.run(
+            () => process.stream(
               'flutter',
               any(that: contains('precache')),
               workingDirectory: targetDirectory.path,
@@ -1544,7 +1603,7 @@ origin/flutter_release/3.10.6''';
           // it and then stamp it, so every later run would return early on a
           // broken install.
           verifyNever(
-            () => process.run(
+            () => process.stream(
               'flutter',
               any(that: contains('precache')),
               workingDirectory: any(named: 'workingDirectory'),
@@ -1555,31 +1614,28 @@ origin/flutter_release/3.10.6''';
       });
 
       test('throws exception if unable to clone', () async {
-        final exception = Exception('oops');
-        when(
-          () => git.clone(
-            url: any(named: 'url'),
-            outputDirectory: any(named: 'outputDirectory'),
-            args: any(named: 'args'),
-          ),
-        ).thenThrow(exception);
+        when(() => process.stream('git', any())).thenAnswer((_) async => 1);
 
         await expectLater(
           runWithOverrides(
             () => shorebirdFlutter.installRevision(revision: revision),
           ),
-          throwsA(exception),
+          throwsA(isA<ProcessException>()),
         );
 
         verify(
-          () => git.clone(
-            url: ShorebirdFlutter.flutterGitUrl,
-            outputDirectory: any(named: 'outputDirectory'),
-            args: ['--filter=tree:0', '--no-checkout'],
+          () => process.stream(
+            'git',
+            any(
+              that: containsAll([
+                'clone',
+                ShorebirdFlutter.flutterGitUrl,
+              ]),
+            ),
           ),
         ).called(1);
         verifyNever(
-          () => process.run(
+          () => process.stream(
             'flutter',
             any(that: contains('precache')),
             workingDirectory: any(named: 'workingDirectory'),
@@ -1603,10 +1659,14 @@ origin/flutter_release/3.10.6''';
           throwsA(exception),
         );
         verify(
-          () => git.clone(
-            url: ShorebirdFlutter.flutterGitUrl,
-            outputDirectory: any(named: 'outputDirectory'),
-            args: ['--filter=tree:0', '--no-checkout'],
+          () => process.stream(
+            'git',
+            any(
+              that: containsAll([
+                'clone',
+                ShorebirdFlutter.flutterGitUrl,
+              ]),
+            ),
           ),
         ).called(1);
         verify(
@@ -1616,7 +1676,7 @@ origin/flutter_release/3.10.6''';
           ),
         ).called(1);
         verify(
-          () => logger.progress('Installing Flutter 3.10.6 (test-revis)'),
+          () => logger.progress('Cloning Flutter 3.10.6 (test-revis)'),
         ).called(1);
         verify(
           () => progress.fail('Failed to install Flutter 3.10.6 (test-revis)'),
@@ -1626,7 +1686,7 @@ origin/flutter_release/3.10.6''';
       group('when precache throws', () {
         setUp(() {
           when(
-            () => process.run(
+            () => process.stream(
               'flutter',
               any(that: contains('precache')),
               workingDirectory: any(named: 'workingDirectory'),
@@ -1664,11 +1724,16 @@ origin/flutter_release/3.10.6''';
 
       group('when precache exits with a non-zero code', () {
         setUp(() {
-          when(() => precacheProcessResult.exitCode).thenReturn(1);
-          when(() => precacheProcessResult.stderr).thenReturn('boom');
+          when(
+            () => process.stream(
+              'flutter',
+              any(that: contains('precache')),
+              workingDirectory: any(named: 'workingDirectory'),
+            ),
+          ).thenAnswer((_) async => 1);
         });
 
-        test('reports the stderr and says to retry, not to wipe', () async {
+        test('reports the exit code and says to retry, not to wipe', () async {
           await expectLater(
             runWithOverrides(
               () => shorebirdFlutter.installRevision(revision: revision),
@@ -1678,7 +1743,7 @@ origin/flutter_release/3.10.6''';
                 (e) => e.toString(),
                 'toString',
                 allOf(
-                  contains('boom'),
+                  contains('exited with code 1'),
                   contains('Run this command again'),
                   isNot(contains('flutterpatch cache clean')),
                 ),
@@ -1688,7 +1753,9 @@ origin/flutter_release/3.10.6''';
           verify(
             () => progress.fail('Failed to precache Flutter 3.10.6'),
           ).called(1);
-          verify(() => logger.err(any(that: contains('boom')))).called(1);
+          verify(
+            () => logger.err(any(that: contains('exited with code 1'))),
+          ).called(1);
           // No stamp, so the next run retries precache.
           expect(precacheStamp.existsSync(), isFalse);
         });
@@ -1697,14 +1764,14 @@ origin/flutter_release/3.10.6''';
       test('precaches the target revision, not the active revision', () async {
         ShorebirdEnv? envDuringPrecache;
         when(
-          () => process.run(
+          () => process.stream(
             'flutter',
             any(that: contains('precache')),
             workingDirectory: any(named: 'workingDirectory'),
           ),
         ).thenAnswer((_) async {
           envDuringPrecache = read(shorebirdEnvRef);
-          return precacheProcessResult;
+          return ExitCode.success.code;
         });
 
         await runWithOverrides(
@@ -1727,7 +1794,7 @@ origin/flutter_release/3.10.6''';
             completes,
           );
           verify(
-            () => process.run(
+            () => process.stream(
               'flutter',
               [
                 'precache',
@@ -1737,10 +1804,18 @@ origin/flutter_release/3.10.6''';
             ),
           ).called(1);
           verify(
-            () => logger.progress('Installing Flutter 3.10.6 (test-revis)'),
+            () => logger.progress('Checking Gitee Flutter mirror'),
           ).called(1);
-          // Once for the installation and once for the precache.
-          verify(progress.complete).called(2);
+          verify(
+            () => logger.progress('Cloning Flutter 3.10.6 (test-revis)'),
+          ).called(1);
+          verify(
+            () => progress.complete('Gitee Flutter mirror reachable'),
+          ).called(1);
+          verify(
+            () => progress.complete(any(that: contains('Cloned from'))),
+          ).called(1);
+          verify(progress.complete).called(1);
           expect(precacheStamp.existsSync(), isTrue);
         });
       });

@@ -35,10 +35,41 @@ class ShorebirdFlutter {
 
   /// Flutter fork git URL (default: FlutterPatch Gitee; override via
   /// [FlutterpatchMirrors.flutterGitUrlEnvKey]).
+  ///
+  /// Prefer [resolveFlutterGitUrl] before cloning so the default Gitee
+  /// mirror can fall back to GitHub when unreachable.
   static String get flutterGitUrl => FlutterpatchMirrors.flutterGitUrl;
 
   /// Arguments to pass to `flutter precache`.
   List<String> get precacheArgs => ['--android', if (platform.isMacOS) '--ios'];
+
+  /// Resolves the Flutter git URL to clone from.
+  ///
+  /// Env overrides always win. Otherwise probes the default Gitee mirror
+  /// with `git ls-remote` and falls back to
+  /// [FlutterpatchMirrors.officialFlutterGitUrl] when Gitee is unreachable.
+  Future<String> resolveFlutterGitUrl() async {
+    final configured = flutterGitUrl;
+    if (!FlutterpatchMirrors.usesDefaultGiteeMirror) {
+      return configured;
+    }
+
+    final probeProgress = logger.progress('Checking Gitee Flutter mirror');
+    final reachable = await git.remoteIsReachable(
+      configured,
+      timeout: FlutterpatchMirrors.giteeProbeTimeout,
+    );
+    if (reachable) {
+      probeProgress.complete('Gitee Flutter mirror reachable');
+      return configured;
+    }
+
+    final fallback = FlutterpatchMirrors.officialFlutterGitUrl;
+    probeProgress.complete(
+      'Gitee unavailable (network/auth); falling back to $fallback',
+    );
+    return fallback;
+  }
 
   String _workingDirectory({String? revision}) {
     revision ??= shorebirdEnv.flutterRevision;
@@ -96,7 +127,7 @@ class ShorebirdFlutter {
     required String revision,
     required String? version,
   }) async {
-    final gitUrl = flutterGitUrl;
+    final gitUrl = await resolveFlutterGitUrl();
     final short = shortRevisionString(revision);
     logger.info('Flutter git: $gitUrl');
     logger.info('Flutter revision: $revision ($version)');

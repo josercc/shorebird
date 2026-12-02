@@ -114,6 +114,63 @@ void main() {
       });
     });
 
+    group('remoteIsReachable', () {
+      const url = 'https://gitee.com/example/flutter.git';
+
+      setUp(() {
+        when(
+          () => process.run(
+            any(),
+            any(),
+            environment: any(named: 'environment'),
+          ),
+        ).thenAnswer((_) async => processResult);
+      });
+
+      test('returns true when ls-remote succeeds', () async {
+        final reachable = await runWithOverrides(
+          () => git.remoteIsReachable(url),
+        );
+        expect(reachable, isTrue);
+        verify(
+          () => process.run(
+            'git',
+            ['-c', 'credential.helper=', 'ls-remote', url, 'HEAD'],
+            environment: {'GIT_TERMINAL_PROMPT': '0'},
+          ),
+        ).called(1);
+      });
+
+      test(
+        'returns false on Gitee auth / terminal-prompts-disabled errors',
+        () async {
+          when(() => processResult.exitCode).thenReturn(128);
+          when(() => processResult.stderr).thenReturn(
+            "fatal: could not read Username for 'https://gitee.com': "
+            'terminal prompts disabled',
+          );
+          final reachable = await runWithOverrides(
+            () => git.remoteIsReachable(url),
+          );
+          expect(reachable, isFalse);
+        },
+      );
+
+      test('returns false when ls-remote throws', () async {
+        when(
+          () => process.run(
+            any(),
+            any(),
+            environment: any(named: 'environment'),
+          ),
+        ).thenThrow(Exception('network down'));
+        final reachable = await runWithOverrides(
+          () => git.remoteIsReachable(url),
+        );
+        expect(reachable, isFalse);
+      });
+    });
+
     group('clone', () {
       const url = 'https://github.com/shorebirdtech/shorebird';
       const outputDirectory = './output';

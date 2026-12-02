@@ -106,10 +106,34 @@ function Test-ShorebirdNeedsUpdate {
 function Update-Flutter {
     Write-Output "Updating Flutter..."
 
-    $FlutterGitUrl = if ($env:FLUTTERPATCH_FLUTTER_GIT_URL -and $env:FLUTTERPATCH_FLUTTER_GIT_URL.Trim()) {
-        $env:FLUTTERPATCH_FLUTTER_GIT_URL.Trim()
+    $GiteeFlutterGitUrl = "https://gitee.com/joser_zhang_admin/flutterpatch_flutter.git"
+    $GitHubFlutterGitUrl = "https://github.com/shorebirdtech/flutter.git"
+    if ($env:FLUTTERPATCH_FLUTTER_GIT_URL -and $env:FLUTTERPATCH_FLUTTER_GIT_URL.Trim()) {
+        $FlutterGitUrl = $env:FLUTTERPATCH_FLUTTER_GIT_URL.Trim()
     } else {
-        "https://gitee.com/joser_zhang_admin/flutterpatch_flutter.git"
+        # Probe Gitee first; fall back to GitHub when unreachable or when
+        # Gitee demands login (GIT_TERMINAL_PROMPT=0 fails fast instead of
+        # hanging on "could not read Username for 'https://gitee.com'").
+        Write-Host "Checking Gitee Flutter mirror..."
+        $previousGitTerminalPrompt = $env:GIT_TERMINAL_PROMPT
+        $env:GIT_TERMINAL_PROMPT = "0"
+        try {
+            $null = git -c credential.helper= ls-remote $GiteeFlutterGitUrl HEAD 2>$null
+            $giteeOk = ($LASTEXITCODE -eq 0)
+        } finally {
+            if ($null -eq $previousGitTerminalPrompt) {
+                Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+            } else {
+                $env:GIT_TERMINAL_PROMPT = $previousGitTerminalPrompt
+            }
+        }
+        if ($giteeOk) {
+            Write-Host "Gitee Flutter mirror reachable"
+            $FlutterGitUrl = $GiteeFlutterGitUrl
+        } else {
+            Write-Host "Gitee unavailable; falling back to $GitHubFlutterGitUrl"
+            $FlutterGitUrl = $GitHubFlutterGitUrl
+        }
     }
     $EngineCdn = if ($env:FLUTTERPATCH_ENGINE_CDN -and $env:FLUTTERPATCH_ENGINE_CDN.Trim()) {
         $env:FLUTTERPATCH_ENGINE_CDN.Trim().TrimEnd("/")
@@ -118,6 +142,7 @@ function Update-Flutter {
     }
 
     if (!(Test-Path $flutterPath)) {
+        Write-Output "Cloning Flutter from $FlutterGitUrl"
         Invoke-SilentlyIfNeeded {
             git clone --filter=tree:0 $FlutterGitUrl --no-checkout "$flutterPath"
         }

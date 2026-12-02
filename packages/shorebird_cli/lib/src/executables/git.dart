@@ -93,6 +93,39 @@ class Git {
     await git(['clone', url, ...?args, outputDirectory]);
   }
 
+  /// Whether [url] answers to `git ls-remote` within [timeout].
+  ///
+  /// Used to probe mirrors before a long clone. Returns false on non-zero
+  /// exit, timeout, auth prompts, or any other failure — callers treat that
+  /// as "unreachable" and may fall back to another URL.
+  ///
+  /// Sets `GIT_TERMINAL_PROMPT=0` and clears `credential.helper` so remotes
+  /// that demand login (e.g. private / rate-limited Gitee) fail immediately
+  /// with "terminal prompts disabled" instead of hanging on a username prompt.
+  Future<bool> remoteIsReachable(
+    String url, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    try {
+      final result = await process
+          .run(
+            executable,
+            [
+              '-c',
+              'credential.helper=',
+              'ls-remote',
+              url,
+              'HEAD',
+            ],
+            environment: const {'GIT_TERMINAL_PROMPT': '0'},
+          )
+          .timeout(timeout);
+      return result.exitCode == 0;
+    } on Exception {
+      return false;
+    }
+  }
+
   /// Checks out the git repository located at [directory] to the [revision].
   Future<void> checkout({
     required String directory,
