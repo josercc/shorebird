@@ -11,6 +11,10 @@ import 'package:shorebird_cli/src/shorebird_process.dart';
 /// Re-runs the one-click installer with `--force` to install the latest CLI
 /// package. Flutter SDK cache is left alone (`--skip-flutter`); shell rc files
 /// are not modified (`--skip-path`).
+///
+/// Downloads [install_cli.sh] / [install_cli.ps1] from the FlutterPatch site
+/// first (never `curl | bash`), then executes the script so a failed download
+/// cannot be reported as a successful upgrade.
 /// {@endtemplate}
 class UpgradeCommand extends ShorebirdCommand {
   /// {@macro upgrade_command}
@@ -22,13 +26,13 @@ class UpgradeCommand extends ShorebirdCommand {
   /// Name of the command.
   static const String commandName = 'upgrade';
 
-  /// Default macOS/Linux installer script (raw from this fork).
+  /// Official macOS/Linux installer (site public path; see flutterpatch site_store).
   static const String defaultInstallScriptUrl =
-      'https://raw.githubusercontent.com/josercc/shorebird/main/scripts/install.sh';
+      'https://flutterpatch.cn/downloads/install_cli.sh';
 
-  /// Default Windows installer script (raw from this fork).
+  /// Official Windows installer.
   static const String defaultInstallScriptUrlWindows =
-      'https://raw.githubusercontent.com/josercc/shorebird/main/scripts/install.ps1';
+      'https://flutterpatch.cn/downloads/install_cli.ps1';
 
   /// Env override for the installer script URL.
   static const String installUrlEnvVar = 'FLUTTERPATCH_INSTALL_URL';
@@ -74,19 +78,34 @@ class UpgradeCommand extends ShorebirdCommand {
         : defaultInstallScriptUrl;
   }
 
+  /// Download the installer to a temp file, then run it.
+  ///
+  /// Uses `set -euo pipefail` and checks curl before bash so a GitHub/CDN
+  /// reset cannot yield exit 0 with an empty script.
   Future<int> _runUnixInstaller(String installUrl) {
-    // Inherit parent env (PATH, FLUTTERPATCH_ROOT, catalog overrides, …).
     final environment = Map<String, String>.of(platform.environment)
       ..[installUrlEnvVar] = installUrl;
+
+    // Bypass proxy by default (same as install_cli.sh curl_fp) unless opted in.
+    const curlProxy =
+        r'if [ "${FLUTTERPATCH_CURL_USE_PROXY:-}" = "1" ]; then CURL_PROXY=(); '
+        r'else CURL_PROXY=(--proxy "" --noproxy "*"); fi; ';
 
     return process.stream(
       'bash',
       [
         '-c',
-        // curl|bash mirrors the documented one-click install UX.
-        // --skip-flutter: upgrade only replaces the CLI package.
-        'curl -fsSL "\$$installUrlEnvVar" | '
-            'bash -s -- --force --skip-path --skip-flutter',
+        // ignore: lines_longer_than_80_chars
+        'set -euo pipefail; '
+            '$curlProxy'
+            'tmp="\${TMPDIR:-/tmp}/flutterpatch-upgrade-\$\$.sh"; '
+            'trap \'rm -f "\$tmp"\' EXIT; '
+            'echo "Downloading installer…"; '
+            'curl "\${CURL_PROXY[@]}" -fsSL '
+            '--connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 '
+            '-o "\$tmp" "\$$installUrlEnvVar"; '
+            'test -s "\$tmp"; '
+            'bash "\$tmp" --force --skip-path --skip-flutter',
       ],
       environment: environment,
     );
@@ -102,9 +121,14 @@ class UpgradeCommand extends ShorebirdCommand {
         r'''
 $ErrorActionPreference = 'Stop'
 $url = $env:FLUTTERPATCH_INSTALL_URL
+if (-not $url) { throw 'FLUTTERPATCH_INSTALL_URL is empty' }
 $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), ('flutterpatch-upgrade-' + [guid]::NewGuid().ToString() + '.ps1'))
 try {
+  Write-Host 'Downloading installer…'
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp
+  if (-not (Test-Path -LiteralPath $tmp) -or ((Get-Item -LiteralPath $tmp).Length -le 0)) {
+    throw "Downloaded installer is empty: $url"
+  }
   & $tmp -Force -SkipPath -SkipFlutter
   exit $LASTEXITCODE
 } finally {

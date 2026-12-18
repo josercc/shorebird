@@ -50,18 +50,14 @@ void main() {
       expect(command, isNotNull);
     });
 
-    test('runs install.sh via curl|bash on unix', () async {
+    test('downloads install_cli.sh then runs with --force on unix', () async {
       final result = await runWithOverrides(command.run);
 
       expect(result, equals(ExitCode.success.code));
-      verify(
+      final captured = verify(
         () => shorebirdProcess.stream(
           'bash',
-          [
-            '-c',
-            'curl -fsSL "\$FLUTTERPATCH_INSTALL_URL" | '
-                'bash -s -- --force --skip-path --skip-flutter',
-          ],
+          captureAny(),
           environment: any(
             named: 'environment',
             that: containsPair(
@@ -70,14 +66,23 @@ void main() {
             ),
           ),
         ),
-      ).called(1);
+      ).captured.single as List<String>;
+      expect(captured, hasLength(2));
+      expect(captured.first, '-c');
+      final script = captured[1];
+      expect(script, contains('set -euo pipefail'));
+      expect(script, contains('curl'));
+      expect(script, contains('-o'));
+      expect(script, contains('bash "\$tmp" --force --skip-path --skip-flutter'));
+      expect(script, isNot(contains('curl -fsSL')));
+      expect(script, isNot(contains('| bash')));
       verify(
         () => logger.info('FlutterPatch upgraded successfully.'),
       ).called(1);
     });
 
     test('uses FLUTTERPATCH_INSTALL_URL override', () async {
-      const customUrl = 'https://example.com/install.sh';
+      const customUrl = 'https://example.com/install_cli.sh';
       when(
         () => platform.environment,
       ).thenReturn({UpgradeCommand.installUrlEnvVar: customUrl});
@@ -97,7 +102,7 @@ void main() {
       ).called(1);
     });
 
-    test('runs install.ps1 on windows', () async {
+    test('runs install_cli.ps1 on windows', () async {
       when(() => platform.isWindows).thenReturn(true);
 
       final result = await runWithOverrides(command.run);

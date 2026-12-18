@@ -19,7 +19,9 @@
 [CmdletBinding()]
 param(
   [switch]$Force,
-  [string]$Url = ""
+  [string]$Url = "",
+  [switch]$SkipPath,
+  [switch]$SkipFlutter
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,7 +29,7 @@ $ErrorActionPreference = "Stop"
 $DefaultDownloadsEndpoint = if ($env:FLUTTERPATCH_DEFAULT_DOWNLOADS_ENDPOINT) {
   $env:FLUTTERPATCH_DEFAULT_DOWNLOADS_ENDPOINT
 } else {
-  "http://139.199.88.243:8080/v1/functions/meta_ota_website_downloads/executions"
+  "https://appwrite.flutterpatch.cn/v1/functions/meta_ota_website_downloads/executions"
 }
 $DefaultDownloadsProject = if ($env:FLUTTERPATCH_DEFAULT_DOWNLOADS_PROJECT_ID) {
   $env:FLUTTERPATCH_DEFAULT_DOWNLOADS_PROJECT_ID

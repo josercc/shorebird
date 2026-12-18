@@ -143,6 +143,59 @@ packages:
     expect(json['resources'], isA<List>());
   });
 
+  test('includes Flutter 2.0x/3.0x resolution variants for file and dir entries',
+      () {
+    final root = Directory(p.join(tmp.path, 'variants_pkg'))..createSync();
+
+    // File entry: assets/logo.png → also assets/2.0x/logo.png, 3.0x/
+    File(p.join(root.path, 'assets', 'logo.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([1]);
+    File(p.join(root.path, 'assets', '2.0x', 'logo.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([2, 2]);
+    File(p.join(root.path, 'assets', '3.0x', 'logo.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([3, 3, 3]);
+
+    // Directory entry: assets/panel/ → 1x + density siblings; not arbitrary nesting
+    File(p.join(root.path, 'assets', 'panel', 'bg.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([4]);
+    File(p.join(root.path, 'assets', 'panel', '2.0x', 'bg.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([5, 5]);
+    File(p.join(root.path, 'assets', 'panel', '3.0x', 'bg.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([6, 6, 6]);
+    File(p.join(root.path, 'assets', 'panel', 'nested', 'skip.png'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([7]);
+
+    final fromFile = expandAssetEntry(root.path, 'assets/logo.png').toList()
+      ..sort();
+    expect(
+      fromFile,
+      [
+        'assets/2.0x/logo.png',
+        'assets/3.0x/logo.png',
+        'assets/logo.png',
+      ],
+    );
+
+    final fromDir = expandAssetEntry(root.path, 'assets/panel/').toList()
+      ..sort();
+    expect(
+      fromDir,
+      [
+        'assets/panel/2.0x/bg.png',
+        'assets/panel/3.0x/bg.png',
+        'assets/panel/bg.png',
+      ],
+    );
+    expect(fromDir.contains('assets/panel/nested/skip.png'), isFalse);
+  });
+
   test('skips direct dev packages unless includeDev', () async {
     final app = Directory(p.join(tmp.path, 'app2'))..createSync();
     final dev = Directory(p.join(tmp.path, 'dev_pkg'))..createSync();

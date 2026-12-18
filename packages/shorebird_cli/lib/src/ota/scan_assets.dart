@@ -492,36 +492,91 @@ List<String> assetPathsFromPubspec(String contents) {
   return paths;
 }
 
-/// Expand a pubspec asset entry to concrete files (Flutter: directory = one level).
+/// Matches Flutter resolution-aware density folders (`2.0x`, `3.0x`, `2x`, …).
+///
+/// Same pattern as flutter_tools `_assetVariantDirectoryRegExp`.
+final RegExp assetVariantDirectoryRegExp = RegExp(r'^(\d+(\.\d*)?)x$');
+
+/// Whether [name] is a Flutter device-pixel-ratio asset variant directory.
+bool isAssetVariantDirectoryName(String name) =>
+    assetVariantDirectoryRegExp.hasMatch(name);
+
+/// Expand a pubspec asset entry to concrete files.
+///
+/// Matches Flutter bundling:
+/// - Directory entries are **one level** of files (no arbitrary nested dirs).
+/// - Plus files inside sibling **resolution variant** dirs (`2.0x/`, `3.0x/`, …).
+/// - File entries also pick up matching variants under those density folders.
 Iterable<String> expandAssetEntry(String packageRoot, String entry) sync* {
   final normalized = entry.replaceAll('\\', '/');
   final abs = p.join(packageRoot, normalized);
 
   if (normalized.endsWith('/')) {
-    final dir = Directory(abs);
-    if (!dir.existsSync()) return;
-    for (final entity in dir.listSync(followLinks: false)) {
-      if (entity is File) {
-        yield p.relative(entity.path, from: packageRoot).replaceAll('\\', '/');
-      }
-    }
+    yield* _expandDirectoryEntry(packageRoot, abs);
     return;
   }
 
   final file = File(abs);
   if (file.existsSync()) {
     yield normalized;
+    yield* _expandFileVariants(packageRoot, abs);
     return;
   }
 
   // Directory listed without trailing slash — treat like directory listing.
   final dir = Directory(abs);
   if (dir.existsSync()) {
-    for (final entity in dir.listSync(followLinks: false)) {
-      if (entity is File) {
-        yield p.relative(entity.path, from: packageRoot).replaceAll('\\', '/');
+    yield* _expandDirectoryEntry(packageRoot, abs);
+  }
+}
+
+Iterable<String> _expandDirectoryEntry(
+  String packageRoot,
+  String absDir,
+) sync* {
+  final dir = Directory(absDir);
+  if (!dir.existsSync()) return;
+
+  final seen = <String>{};
+  String rel(String absolute) =>
+      p.relative(absolute, from: packageRoot).replaceAll('\\', '/');
+
+  for (final entity in dir.listSync(followLinks: false)) {
+    if (entity is File) {
+      final path = rel(entity.path);
+      if (seen.add(path)) yield path;
+      continue;
+    }
+    if (entity is Directory &&
+        isAssetVariantDirectoryName(p.basename(entity.path))) {
+      for (final variantFile in entity.listSync(followLinks: false)) {
+        if (variantFile is! File) continue;
+        final path = rel(variantFile.path);
+        if (seen.add(path)) yield path;
       }
     }
+  }
+}
+
+/// Sibling density variants for a main asset file (`dir/2.0x/name.png`, …).
+Iterable<String> _expandFileVariants(
+  String packageRoot,
+  String absFile,
+) sync* {
+  final parent = Directory(p.dirname(absFile));
+  if (!parent.existsSync()) return;
+  final basename = p.basename(absFile);
+  final seen = <String>{};
+  String rel(String absolute) =>
+      p.relative(absolute, from: packageRoot).replaceAll('\\', '/');
+
+  for (final entity in parent.listSync(followLinks: false)) {
+    if (entity is! Directory) continue;
+    if (!isAssetVariantDirectoryName(p.basename(entity.path))) continue;
+    final variant = File(p.join(entity.path, basename));
+    if (!variant.existsSync()) continue;
+    final path = rel(variant.path);
+    if (seen.add(path)) yield path;
   }
 }
 

@@ -7,7 +7,8 @@
 # reinstalls). Flutter SDKs are installed later via `flutterpatch flutter install|use`.
 #
 # Usage:
-#   curl -fsSL https://<site>/downloads/install_cli.sh | bash
+#   curl -fsSL https://flutterpatch.cn/downloads/install_cli.sh -o install_cli.sh
+#   bash install_cli.sh
 #   ./scripts/install.sh              # install or upgrade if newer available
 #   ./scripts/install.sh --force      # always reinstall / upgrade to latest CLI
 #
@@ -19,18 +20,22 @@
 #   FLUTTERPATCH_CURL_USE_PROXY       set to 1 to honor http(s)_proxy
 set -euo pipefail
 
-_DEFAULT_DOWNLOADS_ENDPOINT="${FLUTTERPATCH_DEFAULT_DOWNLOADS_ENDPOINT:-http://139.199.88.243:8080/v1/functions/meta_ota_website_downloads/executions}"
+_DEFAULT_DOWNLOADS_ENDPOINT="${FLUTTERPATCH_DEFAULT_DOWNLOADS_ENDPOINT:-https://appwrite.flutterpatch.cn/v1/functions/meta_ota_website_downloads/executions}"
 _DEFAULT_DOWNLOADS_PROJECT="${FLUTTERPATCH_DEFAULT_DOWNLOADS_PROJECT_ID:-6a97bce0001ab547c5f8}"
 
 FORCE=false
+SKIP_PATH=false
+SKIP_FLUTTER=false # accepted for flutterpatch upgrade compatibility
 
 usage() {
   cat <<'EOF'
 FlutterPatch CLI installer
 
 Options:
-  --force     Always reinstall / upgrade to the latest CLI (keeps Flutter cache)
-  -h, --help  Show this help
+  --force         Always reinstall / upgrade to the latest CLI (keeps Flutter cache)
+  --skip-path     Do not modify shell rc files
+  --skip-flutter  Accepted for compatibility (this script never clones Flutter)
+  -h, --help      Show this help
 
 Without --force: installs if missing, or upgrades when the catalog latest
 version is greater than the locally installed CLI.
@@ -40,6 +45,8 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --force) FORCE=true; shift ;;
+    --skip-path) SKIP_PATH=true; shift ;;
+    --skip-flutter) SKIP_FLUTTER=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "Unknown option: $1" >&2
@@ -652,8 +659,15 @@ RELOAD_REQUIRED=false
 case ":$PATH:" in
   *:"$BIN_DIR":*) ;;
   *)
-    RELOAD_REQUIRED=true
-    add_to_path "$BIN_DIR" >&2
+    if [[ "$SKIP_PATH" == true ]]; then
+      RELOAD_REQUIRED=true
+      echo "Skipping PATH update (--skip-path). Add manually:"
+      echo "  export FLUTTERPATCH_ROOT=\"$ROOT\""
+      echo "  export PATH=\"$BIN_DIR:\$PATH\""
+    else
+      RELOAD_REQUIRED=true
+      add_to_path "$BIN_DIR" >&2
+    fi
     ;;
 esac
 
