@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:args/args.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter_pin.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:test/test.dart';
 
@@ -15,9 +18,11 @@ import '../../../mocks.dart';
 
 void main() {
   group(FlutterVersionsListCommand, () {
+    late ArgResults argResults;
     late Progress progress;
     late ShorebirdLogger logger;
     late ShorebirdFlutter shorebirdFlutter;
+    late OhosFlutter ohosFlutter;
     late FlutterVersionsListCommand command;
 
     R runWithOverrides<R>(R Function() body) {
@@ -27,16 +32,21 @@ void main() {
           isJsonModeRef.overrideWith(() => false),
           loggerRef.overrideWith(() => logger),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+          ohosFlutterRef.overrideWith(() => ohosFlutter),
         },
       );
     }
 
     setUp(() {
+      argResults = MockArgResults();
       progress = MockProgress();
       logger = MockShorebirdLogger();
       shorebirdFlutter = MockShorebirdFlutter();
-      command = runWithOverrides(FlutterVersionsListCommand.new);
+      ohosFlutter = MockOhosFlutter();
+      command = runWithOverrides(FlutterVersionsListCommand.new)
+        ..testArgResults = argResults;
 
+      when(() => argResults['ohos']).thenReturn(false);
       when(() => logger.progress(any())).thenReturn(progress);
       when(
         () => shorebirdFlutter.ensureDefaultFlutterInstalled(),
@@ -45,7 +55,8 @@ void main() {
 
     test('has correct name and description', () {
       expect(command.name, equals('list'));
-      expect(command.description, equals('List available Flutter versions.'));
+      expect(command.description, contains('List available Flutter versions'));
+      expect(command.description, contains('--ohos'));
     });
 
     test(
@@ -132,13 +143,16 @@ void main() {
             isJsonModeRef.overrideWith(() => true),
             loggerRef.overrideWith(() => logger),
             shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+            ohosFlutterRef.overrideWith(() => ohosFlutter),
           },
         );
       }
 
       setUp(() {
         stdoutOutput = [];
-        command = runJsonWithOverrides(FlutterVersionsListCommand.new);
+        command = runJsonWithOverrides(FlutterVersionsListCommand.new)
+          ..testArgResults = argResults;
+        when(() => argResults['ohos']).thenReturn(false);
       });
 
       test('emits JSON success with versions and current_version', () async {
@@ -221,6 +235,37 @@ void main() {
         );
 
         verifyNever(() => logger.progress(any()));
+      });
+    });
+
+    group('when --ohos is passed', () {
+      const pin = OhosFlutterPin(
+        pinId: '3.41.9',
+        flutterVersion: '3.41.9+ohos-1.0.4-hotfix',
+        communityTag: '3.41.9+ohos-1.0.4',
+        engineRev: 'abc123',
+        artifactPath: 'ohos-engine/abc123/ohos-arm64-release.zip',
+        zipSha256: 'deadbeef',
+      );
+
+      setUp(() {
+        when(() => argResults['ohos']).thenReturn(true);
+        when(() => ohosFlutter.listPins()).thenAnswer((_) async => [pin]);
+        when(() => ohosFlutter.currentVersion).thenReturn(null);
+      });
+
+      test('lists OHOS pins', () async {
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.success.code));
+        verify(() => ohosFlutter.listPins()).called(1);
+        verifyNever(() => shorebirdFlutter.getVersions());
+        verify(
+          () => logger.info(any(that: contains('OHOS Flutter Versions'))),
+        ).called(1);
+        verify(
+          () => logger.info(any(that: contains('3.41.9+ohos-1.0.4'))),
+        ).called(1);
       });
     });
   });

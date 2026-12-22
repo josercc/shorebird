@@ -13,7 +13,10 @@ enum ReleasePlatform {
   macos._('macos'),
 
   /// Windows.
-  windows._('windows');
+  windows._('windows'),
+
+  /// HarmonyOS / 鸿蒙 (flutterpatch ohos).
+  ohos._('ohos');
 
   const ReleasePlatform._(this.value);
 

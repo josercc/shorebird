@@ -11,6 +11,7 @@ void main() {
       expect(ReleaseType.iosFramework.cliName, 'ios-framework');
       expect(ReleaseType.aar.cliName, 'aar');
       expect(ReleaseType.windows.cliName, 'windows');
+      expect(ReleaseType.ohos.cliName, 'ohos');
     });
 
     test('releasePlatform', () {
@@ -19,6 +20,7 @@ void main() {
       expect(ReleaseType.iosFramework.releasePlatform, ReleasePlatform.ios);
       expect(ReleaseType.aar.releasePlatform, ReleasePlatform.android);
       expect(ReleaseType.windows.releasePlatform, ReleasePlatform.windows);
+      expect(ReleaseType.ohos.releasePlatform, ReleasePlatform.ohos);
     });
 
     group('releaseTypes', () {

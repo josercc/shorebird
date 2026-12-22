@@ -12,6 +12,7 @@ class FlutterCommand extends ShorebirdCommand {
     addSubcommand(FlutterConfigCommand());
     addSubcommand(FlutterInstallCommand());
     addSubcommand(FlutterUseCommand());
+    addSubcommand(FlutterSyncCommand());
   }
 
   @override

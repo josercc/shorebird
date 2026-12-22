@@ -10,6 +10,7 @@ extension ReleasePlatformExtensions on ReleasePlatform {
     ReleasePlatform.linux => 'Linux',
     ReleasePlatform.macos => 'macOS',
     ReleasePlatform.windows => 'Windows',
+    ReleasePlatform.ohos => 'HarmonyOS',
   };
 
   /// Whether this platform supports Flutter build flavors.

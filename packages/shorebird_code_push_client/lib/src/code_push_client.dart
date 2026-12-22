@@ -350,6 +350,18 @@ class CodePushClient {
     return jsonBody['plan_tier'] as String? ?? 'selfhost';
   }
 
+  /// Checks enterprise+ HarmonyOS hotfix entitlement via Bearer token.
+  ///
+  /// Throws [CodePushForbiddenException] with the server upgrade message when
+  /// the license tier is below enterprise (`ohos_hotfix` missing).
+  Future<void> ensureOhosHotfixEntitled() async {
+    final response = await _httpClient.get(
+      Uri.parse('$_admin/entitlements/ohos_hotfix'),
+    );
+    if (response.isSuccess) return;
+    _throw(response);
+  }
+
   /// Creates a patch record locally; upload happens in [createPatchArtifact].
   ///
   /// Optional [changedResources] / [resources] / [configFingerprint] are

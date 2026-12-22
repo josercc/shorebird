@@ -49,6 +49,9 @@ void main() {
         ..testArgResults = argResults;
 
       when(() => argResults.rest).thenReturn([version]);
+      when(() => argResults['ohos']).thenReturn(false);
+      when(() => argResults['force']).thenReturn(false);
+      when(() => argResults['flutter-root']).thenReturn(null);
       when(() => shorebirdEnv.flutterDirectory).thenReturn(flutterDirectory);
       when(() => shorebirdEnv.setFlutterRevision(any())).thenAnswer((_) {});
       when(
@@ -78,13 +81,8 @@ void main() {
 
     test('has correct name and description', () {
       expect(command.name, equals('use'));
-      expect(
-        command.description,
-        equals(
-          'Set the default Shorebird Flutter SDK version '
-          '(installs it if missing).',
-        ),
-      );
+      expect(command.description, contains('Set the default Flutter SDK'));
+      expect(command.description, contains('--ohos'));
     });
 
     test('exits with usage when version is missing', () async {

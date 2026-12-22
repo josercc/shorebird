@@ -221,6 +221,20 @@ To target the latest release (e.g. the release that was most recently updated) u
         CommonArguments.minLinkPercentage.name,
         help: CommonArguments.minLinkPercentage.description,
         defaultsTo: CommonArguments.minLinkPercentage.defaultValue,
+      )
+      ..addFlag(
+        'skip-engine-update',
+        negatable: false,
+        help:
+            'OHOS only: do not check/download the hotfix engine before '
+            'building.',
+      )
+      ..addFlag(
+        'force-engine-update',
+        negatable: false,
+        help:
+            'OHOS only: re-download the hotfix engine even when the local '
+            'rev already matches.',
       );
   }
 
@@ -346,6 +360,13 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
         );
       case ReleaseType.windows:
         return WindowsPatcher(
+          argResults: results,
+          argParser: argParser,
+          flavor: flavor,
+          target: target,
+        );
+      case ReleaseType.ohos:
+        return OhosPatcher(
           argResults: results,
           argParser: argParser,
           flavor: flavor,

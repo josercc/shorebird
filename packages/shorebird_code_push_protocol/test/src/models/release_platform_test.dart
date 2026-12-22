@@ -23,6 +23,10 @@ void main() {
       expect(ReleasePlatform.windows.supportsFlavors, isFalse);
     });
 
+    test('ohos does not support flavors', () {
+      expect(ReleasePlatform.ohos.supportsFlavors, isFalse);
+    });
+
     group('displayName', () {
       test('android', () {
         expect(ReleasePlatform.android.displayName, 'Android');
@@ -42,6 +46,10 @@ void main() {
 
       test('windows', () {
         expect(ReleasePlatform.windows.displayName, 'Windows');
+      });
+
+      test('ohos', () {
+        expect(ReleasePlatform.ohos.displayName, 'HarmonyOS');
       });
     });
   });

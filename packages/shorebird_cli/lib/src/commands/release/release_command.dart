@@ -209,6 +209,20 @@ Used by metax: market package → prod, otherwise → test.''',
             'Functions whose transitive caller tree exceeds this many bytes '
             'are routed through the indirect dispatch table. '
             'Set to 0 to disable.',
+      )
+      ..addFlag(
+        'skip-engine-update',
+        negatable: false,
+        help:
+            'OHOS only: do not check/download the hotfix engine before '
+            'building.',
+      )
+      ..addFlag(
+        'force-engine-update',
+        negatable: false,
+        help:
+            'OHOS only: re-download the hotfix engine even when the local '
+            'rev already matches.',
       );
   }
 
@@ -275,6 +289,12 @@ Used by metax: market package → prod, otherwise → test.''',
         );
       case ReleaseType.windows:
         return WindowsReleaser(
+          argResults: results,
+          flavor: flavor,
+          target: target,
+        );
+      case ReleaseType.ohos:
+        return OhosReleaser(
           argResults: results,
           flavor: flavor,
           target: target,
@@ -1028,6 +1048,7 @@ Release succeeded; re-run:
           'windows' => [primaryWindowsReleaseArtifactArch],
           'linux' => [primaryLinuxReleaseArtifactArch],
           'macos' => ['aarch64'],
+          'ohos' => ['app', 'aarch64'],
           _ => <String>[],
         },
       ];

@@ -960,6 +960,43 @@ aar artifact already exists, continuing...''');
     createArtifactProgress.complete();
   }
 
+  /// Uploads HarmonyOS (ohos) release `.app` artifact.
+  Future<void> createOhosReleaseArtifacts({
+    required String appId,
+    required int releaseId,
+    required String appPath,
+    String? packageName,
+  }) async {
+    final createArtifactProgress = logger.progress('Uploading ohos artifacts');
+    final onUploadProgress = _uploadReporter(createArtifactProgress);
+    final appFile = File(appPath);
+    try {
+      await codePushClient.createReleaseArtifact(
+        appId: appId,
+        releaseId: releaseId,
+        artifactPath: appFile.path,
+        arch: 'app',
+        platform: ReleasePlatform.ohos,
+        hash: sha256.convert(await appFile.readAsBytes()).toString(),
+        canSideload: true,
+        podfileLockHash: null,
+        packageName: packageName,
+        onUploadProgress: onUploadProgress,
+      );
+    } on CodePushConflictException catch (_) {
+      logger.info('''
+
+HarmonyOS release (.app) artifact already exists, continuing...''');
+    } catch (error) {
+      _handleErrorAndExit(
+        error,
+        progress: createArtifactProgress,
+        message: 'Error uploading ohos .app: $error',
+      );
+    }
+    createArtifactProgress.complete();
+  }
+
   /// Registers and uploads macOS release artifacts to the Shorebird server.
   Future<void> createMacosReleaseArtifacts({
     required String appId,
@@ -2079,6 +2116,10 @@ Release artifacts were cloned; re-run baselines manually:
         final root =
             projectRoot ?? shorebirdEnv.getFlutterProjectRoot()?.path;
         return _readIosBundleIdFromProject(root);
+      }
+      if (platform == ReleasePlatform.ohos) {
+        return Platform.environment['FLUTTERPATCH_OHOS_BUNDLE'] ??
+            'com.winner.metapp.hm';
       }
     } on Object catch (e) {
       logger.detail('Could not resolve store package name: $e');

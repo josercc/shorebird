@@ -330,6 +330,13 @@ This is only applicable when previewing Android releases.''',
         release: release,
         track: track,
       ),
+      ReleasePlatform.ohos => () {
+        logger.err(
+          'flutterpatch preview does not support HarmonyOS yet; '
+          'install the .app via AGC App Test.',
+        );
+        return ExitCode.unavailable.code;
+      }(),
     };
   }
 

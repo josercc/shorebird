@@ -29,6 +29,7 @@ import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/network_checker.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
 import 'package:shorebird_cli/src/os/os.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
@@ -175,6 +176,8 @@ class MockShorebirdCliCommandRunner extends Mock
 class MockShorebirdEnv extends Mock implements ShorebirdEnv {}
 
 class MockShorebirdFlutter extends Mock implements ShorebirdFlutter {}
+
+class MockOhosFlutter extends Mock implements OhosFlutter {}
 
 class MockShorebirdLogger extends Mock implements ShorebirdLogger {}
 

@@ -9,6 +9,8 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter_pin.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:test/test.dart';
@@ -25,8 +27,10 @@ void main() {
     late ShorebirdLogger logger;
     late ShorebirdEnv shorebirdEnv;
     late ShorebirdFlutter shorebirdFlutter;
+    late OhosFlutter ohosFlutter;
     late FlutterInstallCommand command;
     late Directory shorebirdRoot;
+    late Progress progress;
 
     R runWithOverrides<R>(R Function() body) {
       return runScoped(
@@ -36,6 +40,7 @@ void main() {
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+          ohosFlutterRef.overrideWith(() => ohosFlutter),
         },
       );
     }
@@ -43,13 +48,20 @@ void main() {
     setUp(() {
       argResults = MockArgResults();
       logger = MockShorebirdLogger();
+      progress = MockProgress();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      ohosFlutter = MockOhosFlutter();
       shorebirdRoot = Directory.systemTemp.createTempSync();
       command = runWithOverrides(FlutterInstallCommand.new)
         ..testArgResults = argResults;
 
+      when(() => logger.progress(any())).thenReturn(progress);
+
       when(() => argResults.rest).thenReturn([version]);
+      when(() => argResults['ohos']).thenReturn(false);
+      when(() => argResults['force']).thenReturn(false);
+      when(() => argResults['flutter-root']).thenReturn(null);
       when(() => shorebirdEnv.shorebirdRoot).thenReturn(shorebirdRoot);
       when(
         () => shorebirdFlutter.ensureDefaultFlutterInstalled(),
@@ -78,12 +90,8 @@ void main() {
 
     test('has correct name and description', () {
       expect(command.name, equals('install'));
-      expect(
-        command.description,
-        equals(
-          'Install a Shorebird Flutter SDK version and its platform resources.',
-        ),
-      );
+      expect(command.description, contains('Install a Flutter SDK version'));
+      expect(command.description, contains('--ohos'));
     });
 
     test('exits with usage when version is missing', () async {
@@ -173,6 +181,7 @@ void main() {
             loggerRef.overrideWith(() => logger),
             shorebirdEnvRef.overrideWith(() => shorebirdEnv),
             shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+            ohosFlutterRef.overrideWith(() => ohosFlutter),
           },
         );
       }
@@ -217,6 +226,61 @@ void main() {
         expect(json['status'], equals('error'));
         final error = json['error'] as Map<String, dynamic>;
         expect(error['code'], equals('usage_error'));
+      });
+    });
+
+    group('when --ohos is passed', () {
+      late Directory flutterRoot;
+      const ohosVersion = '3.41.9+ohos-1.0.4';
+      const pin = OhosFlutterPin(
+        pinId: '3.41.9',
+        flutterVersion: '3.41.9+ohos-1.0.4-hotfix',
+        communityTag: ohosVersion,
+        engineRev: '78525a9665babf1ab638df2e82e6e027136aa5b8',
+        artifactPath:
+            'ohos-engine/78525a9665babf1ab638df2e82e6e027136aa5b8/'
+            'ohos-arm64-release.zip',
+        zipSha256: '6fa6a129a9fe81b43adbcfb0e25046975c89076b7cb88a4d12c487022bdf30b7',
+      );
+
+      setUp(() {
+        flutterRoot = Directory.systemTemp.createTempSync();
+        when(() => argResults.rest).thenReturn([ohosVersion]);
+        when(() => argResults['ohos']).thenReturn(true);
+        when(
+          () => ohosFlutter.install(
+            versionArg: ohosVersion,
+            flutterRootArg: any(named: 'flutterRootArg'),
+            force: any(named: 'force'),
+          ),
+        ).thenAnswer((_) async => (pin: pin, flutterRoot: flutterRoot));
+      });
+
+      tearDown(() {
+        if (flutterRoot.existsSync()) {
+          flutterRoot.deleteSync(recursive: true);
+        }
+      });
+
+      test('installs OHOS engine via OhosFlutter', () async {
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.success.code));
+        verify(
+          () => ohosFlutter.install(
+            versionArg: ohosVersion,
+            flutterRootArg: null,
+            force: false,
+          ),
+        ).called(1);
+        verifyNever(
+          () => shorebirdFlutter.installRevision(
+            revision: any(named: 'revision'),
+          ),
+        );
+        verify(
+          () => logger.info(any(that: contains('Installed OHOS Flutter'))),
+        ).called(1);
       });
     });
   });

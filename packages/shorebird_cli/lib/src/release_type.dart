@@ -23,7 +23,11 @@ enum ReleaseType {
   iosFramework,
 
   /// A full Flutter Windows app.
-  windows;
+  windows,
+
+  /// A full Flutter HarmonyOS (ohos) app — Shorebird-iOS-mode on device
+  /// (AOT host + bytecode interpreter patch).
+  ohos;
 
   /// The CLI argument used to specify the release type(s).
   String get cliName {
@@ -42,6 +46,8 @@ enum ReleaseType {
         return 'macos';
       case ReleaseType.windows:
         return 'windows';
+      case ReleaseType.ohos:
+        return 'ohos';
     }
   }
 
@@ -62,6 +68,8 @@ enum ReleaseType {
         return ReleasePlatform.macos;
       case ReleaseType.windows:
         return ReleasePlatform.windows;
+      case ReleaseType.ohos:
+        return ReleasePlatform.ohos;
     }
   }
 }

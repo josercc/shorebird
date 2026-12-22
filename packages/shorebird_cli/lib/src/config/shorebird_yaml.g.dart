@@ -25,6 +25,7 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
         'flutter',
         'android',
         'ios',
+        'ohos',
         'preview',
       ],
     );
@@ -48,6 +49,10 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
       flutter: $checkedConvert('flutter', (v) => v as String?),
       android: $checkedConvert('android', (v) => v as String?),
       ios: $checkedConvert('ios', (v) => v as String?),
+      ohos: $checkedConvert(
+        'ohos',
+        (v) => (v as Map?)?.map((k, e) => MapEntry(k as String, e)),
+      ),
       preview: $checkedConvert(
         'preview',
         (v) => v == null ? null : PreviewConfig.fromJson(v as Map),
@@ -78,6 +83,7 @@ Map<String, dynamic> _$ShorebirdYamlToJson(
   'flutter': instance.flutter,
   'android': instance.android,
   'ios': instance.ios,
+  'ohos': instance.ohos,
   'preview': instance.preview?.toJson(),
 };
 

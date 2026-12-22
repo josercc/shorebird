@@ -30,6 +30,7 @@ class ShorebirdYaml {
     this.flutter,
     this.android,
     this.ios,
+    this.ohos,
     this.preview,
   });
 
@@ -112,6 +113,18 @@ class ShorebirdYaml {
   /// `preview`, this path is also used as the native host when
   /// `preview.ios.host_project` is omitted.
   final String? ios;
+
+  /// HarmonyOS (ohos) hotfix build settings.
+  ///
+  /// Example:
+  /// ```yaml
+  /// ohos:
+  ///   workspace: /path/to/hotfix_workspace
+  ///   bundle_name: com.winner.metapp.hm
+  ///   build_script: scripts/demo_user_build.sh
+  /// ```
+  /// Also overridable via `FLUTTERPATCH_OHOS_WORKSPACE` / `_BUNDLE`.
+  final Map<String, dynamic>? ohos;
 
   /// Optional overrides for Flutter module (`aar` / `ios-framework`) preview.
   ///
