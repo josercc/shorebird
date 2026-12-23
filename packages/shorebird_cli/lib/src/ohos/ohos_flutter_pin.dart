@@ -14,6 +14,7 @@ class OhosFlutterPin {
     this.deliveryId,
     this.note,
     this.libflutterSha256,
+    this.downloadUrl,
   });
 
   /// Parses a pin JSON object. [pinId] is the versions/ file stem (e.g. `3.41.9`).
@@ -50,6 +51,8 @@ class OhosFlutterPin {
       deliveryId: (json['deliveryId'] as String?)?.trim(),
       note: (json['note'] as String?)?.trim(),
       libflutterSha256: libflutterSha(),
+      downloadUrl: (json['downloadUrl'] as String?)?.trim() ??
+          (json['download_url'] as String?)?.trim(),
     );
   }
 
@@ -95,6 +98,10 @@ class OhosFlutterPin {
   /// Optional sha256 of stripped `libflutter.so` (from CDN manifest).
   final String? libflutterSha256;
 
+  /// Optional short-lived signed download URL (Appwrite). When set,
+  /// Install prefers this over the public CDN path when present.
+  final String? downloadUrl;
+
   /// Display label preferred for CLI output.
   String get displayVersion => communityTag;
 
@@ -120,5 +127,6 @@ class OhosFlutterPin {
         if (deliveryId != null) 'deliveryId': deliveryId,
         if (note != null) 'note': note,
         if (libflutterSha256 != null) 'libflutterSha256': libflutterSha256,
+        if (downloadUrl != null) 'downloadUrl': downloadUrl,
       };
 }

@@ -362,6 +362,27 @@ class CodePushClient {
     _throw(response);
   }
 
+  /// Selfhost license id (`META_OTA_LICENSE_TENANT_ID`) from control_api.
+  ///
+  /// Used by CLI to call Appwrite `meta_ota_ohos_engine` for entitled engine
+  /// downloads. Returns null when the control plane does not expose one
+  /// (e.g. cloud mode without a bound tenant).
+  Future<String?> getLicenseTenantId() async {
+    final response = await _httpClient.get(Uri.parse('$_admin/license'));
+    if (!response.isSuccess) {
+      _throw(response);
+    }
+    final jsonBody = await _json(response);
+    final top = '${jsonBody['tenant_id'] ?? ''}'.trim();
+    if (top.isNotEmpty) return top;
+    final license = jsonBody['license'];
+    if (license is Map) {
+      final nested = '${license['tenant_id'] ?? ''}'.trim();
+      if (nested.isNotEmpty) return nested;
+    }
+    return null;
+  }
+
   /// Creates a patch record locally; upload happens in [createPatchArtifact].
   ///
   /// Optional [changedResources] / [resources] / [configFingerprint] are

@@ -9,9 +9,11 @@ import 'package:shorebird_cli/src/checksum_checker.dart';
 import 'package:shorebird_cli/src/flutterpatch_mirrors.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos_engine_catalog.dart';
 import 'package:shorebird_cli/src/ohos/ohos_flutter_pin.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 
 /// A reference to an [OhosFlutter] instance.
 final ohosFlutterRef = create(OhosFlutter.new);
@@ -288,9 +290,16 @@ class OhosFlutter {
       }
     }
 
-    final zipUrl = Uri.parse('$engineCdnBaseUrl/${pin.artifactPath}');
+    final signed = pin.downloadUrl?.trim();
+    final zipUrl = (signed != null && signed.isNotEmpty)
+        ? Uri.parse(signed)
+        : Uri.parse('$engineCdnBaseUrl/${pin.artifactPath}');
     logger
-      ..info('Engine CDN: $engineCdnBaseUrl')
+      ..info(
+        (signed != null && signed.isNotEmpty)
+            ? 'Engine download: Appwrite signed URL'
+            : 'Engine CDN: $engineCdnBaseUrl',
+      )
       ..detail('Downloading $zipUrl');
 
     final zipFile = await artifactManager.downloadWithProgressUpdates(
@@ -414,10 +423,31 @@ class OhosFlutter {
     }
 
     final overrideRev = engineRevOverride?.trim();
-    if (overrideRev != null && overrideRev.isNotEmpty) {
-      pin = await _pinForEngineRev(base: pin, engineRev: overrideRev);
-    } else {
-      pin = await _enrichPinFromCdnManifest(pin);
+    // Prefer Appwrite (tenant_id from control_api → signed URL). Fall back to
+    // thin-repo / CDN only when catalog resolve fails non-auth.
+    var usedAppwrite = false;
+    try {
+      pin = await OhosEngineCatalog().fetchLatestPin(
+        flutterVersion: pin.flutterVersion,
+        engineRev: overrideRev,
+        basePin: pin,
+      );
+      usedAppwrite = true;
+    } on ProcessExit {
+      rethrow;
+    } on Exception catch (error) {
+      logger.warn(
+        'Appwrite ohos engine unavailable, falling back to thin-repo/CDN: '
+        '$error',
+      );
+    }
+
+    if (!usedAppwrite) {
+      if (overrideRev != null && overrideRev.isNotEmpty) {
+        pin = await _pinForEngineRev(base: pin, engineRev: overrideRev);
+      } else {
+        pin = await _enrichPinFromCdnManifest(pin);
+      }
     }
 
     final flutterRoot = resolveFlutterRoot(
@@ -586,6 +616,7 @@ class OhosFlutter {
         deliveryId: pin.deliveryId,
         note: pin.note,
         libflutterSha256: libflutterSha ?? pin.libflutterSha256,
+        downloadUrl: pin.downloadUrl,
       );
     } on Exception catch (error) {
       logger.detail('CDN enrich skipped: $error');
