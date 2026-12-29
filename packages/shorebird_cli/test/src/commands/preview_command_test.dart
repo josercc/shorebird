@@ -21,6 +21,7 @@ import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -42,6 +43,7 @@ void main() {
     const androidArtifactId = 21;
     const iosArtifactId = 12;
     const macosArtifactId = 13;
+    const ohosArtifactId = 14;
 
     late AppMetadata app;
     late AppleDevice appleDevice;
@@ -84,6 +86,41 @@ void main() {
         previewDirectory.path,
         '${platformName}_${releaseVersion}_$androidArtifactId.aab',
       );
+    }
+
+    String ohosAppPath() {
+      final platformName = ReleasePlatform.ohos.name;
+      return p.join(
+        previewDirectory.path,
+        '${platformName}_${releaseVersion}_$ohosArtifactId.app',
+      );
+    }
+
+    Future<File> createOhosAppFile({
+      String bundleName = 'com.example.ohos',
+      String mainAbility = 'EntryAbility',
+    }) async {
+      final packInfo = jsonEncode({
+        'summary': {
+          'app': {'bundleName': bundleName},
+          'modules': [
+            {
+              'mainAbility': mainAbility,
+              'abilities': [
+                {'name': mainAbility},
+              ],
+            },
+          ],
+        },
+      });
+      final bytes = utf8.encode(packInfo);
+      final archive = Archive()
+        ..addFile(ArchiveFile('pack.info', bytes.length, bytes));
+      final encoded = ZipEncoder().encode(archive);
+      final file = File(ohosAppPath())
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(encoded);
+      return file;
     }
 
     String apksPath() {
@@ -222,6 +259,9 @@ void main() {
       registerFallbackValue(
         const AndroidDevice(id: 'emulator-5554', model: 'sdk'),
       );
+      registerFallbackValue(
+        const OhosDevice(id: 'FMR0223B09023648', transport: 'USB'),
+      );
     });
 
     setUp(() {
@@ -248,6 +288,7 @@ void main() {
       when(() => argResults['app-id']).thenReturn(appId);
       when(() => argResults['release-version']).thenReturn(releaseVersion);
       when(() => argResults['staging']).thenReturn(false);
+      when(() => argResults['skip-device-resign']).thenReturn(false);
       when(() => argResults['device-id']).thenReturn(null);
       when(
         () => argResults['track'],
@@ -3066,6 +3107,314 @@ channel: ${DeploymentTrack.staging.channel}
         // The invalid bytes should be replaced with the replacement character
         verify(() => logger.info('Hello\uFFFD!')).called(1);
         verify(() => logger.err('Error\uFFFD!')).called(1);
+      });
+    });
+
+    group('ohos', () {
+      const releaseArtifactUrl = 'https://example.com/app.app';
+      const releasePlatform = ReleasePlatform.ohos;
+      const bundleName = 'com.example.ohos';
+      const mainAbility = 'EntryAbility';
+
+      late Hdc hdc;
+      late OhosDeviceSigner ohosDeviceSigner;
+      late Process process;
+
+      String ohosResignedHapPath() {
+        return p.join(
+          previewDirectory.path,
+          'entry-default-device-signed.hap',
+        );
+      }
+
+      R runWithOverrides<R>(R Function() body) {
+        return HttpOverrides.runZoned(
+          () => runScoped(
+            body,
+            values: {
+              adbRef.overrideWith(() => adb),
+              artifactManagerRef.overrideWith(() => artifactManager),
+              authRef.overrideWith(() => auth),
+              cacheRef.overrideWith(() => cache),
+              codePushClientWrapperRef.overrideWith(
+                () => codePushClientWrapper,
+              ),
+              hdcRef.overrideWith(() => hdc),
+              httpClientRef.overrideWith(() => httpClient),
+              loggerRef.overrideWith(() => logger),
+              ohosDeviceSignerRef.overrideWith(() => ohosDeviceSigner),
+              platformRef.overrideWith(() => platform),
+              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+            },
+          ),
+        );
+      }
+
+      setUp(() {
+        hdc = MockHdc();
+        ohosDeviceSigner = MockOhosDeviceSigner();
+        process = MockProcess();
+
+        when(() => releaseArtifact.id).thenReturn(ohosArtifactId);
+        when(() => argResults['platform']).thenReturn(releasePlatform.name);
+        when(() => argResults['skip-device-resign']).thenReturn(false);
+        when(
+          () => artifactManager.downloadWithProgressUpdates(
+            any(),
+            message: any(named: 'message'),
+            outputPath: any(named: 'outputPath'),
+          ),
+        ).thenAnswer((_) async => File(''));
+        when(() => releaseArtifact.url).thenReturn(releaseArtifactUrl);
+        when(() => releaseArtifact.arch).thenReturn('app');
+        when(
+          () => release.platformStatuses,
+        ).thenReturn({ReleasePlatform.ohos: ReleaseStatus.active});
+        when(() => hdc.listDevices()).thenAnswer(
+          (_) async => const [
+            OhosDevice(
+              id: 'FMR0223B09023648',
+              transport: 'USB',
+              state: 'Connected',
+            ),
+          ],
+        );
+        when(
+          () => ohosDeviceSigner.resignForDeviceInstall(any()),
+        ).thenAnswer((_) async {
+          final out = File(ohosResignedHapPath())
+            ..createSync(recursive: true)
+            ..writeAsBytesSync(const [1, 2, 3]);
+          return [out];
+        });
+        when(
+          () => hdc.uninstallApp(
+            bundleName: any(named: 'bundleName'),
+            deviceId: any(named: 'deviceId'),
+          ),
+        ).thenAnswer((_) async {});
+        when(
+          () => hdc.installApp(
+            packagePath: any(named: 'packagePath'),
+            deviceId: any(named: 'deviceId'),
+          ),
+        ).thenAnswer((_) async {});
+        when(
+          () => hdc.forceStop(
+            bundleName: any(named: 'bundleName'),
+            deviceId: any(named: 'deviceId'),
+          ),
+        ).thenAnswer((_) async {});
+        when(
+          () => hdc.startApp(
+            bundleName: any(named: 'bundleName'),
+            ability: any(named: 'ability'),
+            deviceId: any(named: 'deviceId'),
+          ),
+        ).thenAnswer((_) async {});
+        when(
+          () => hdc.hilog(deviceId: any(named: 'deviceId')),
+        ).thenAnswer((_) async => process);
+        when(
+          () => process.exitCode,
+        ).thenAnswer((_) async => ExitCode.success.code);
+        when(() => process.stdout).thenAnswer((_) => const Stream.empty());
+        when(() => process.stderr).thenAnswer((_) => const Stream.empty());
+      });
+
+      group('device selection', () {
+        setUp(() async {
+          await createOhosAppFile();
+        });
+
+        test('auto-selects when only one device is connected', () async {
+          when(() => hdc.listDevices()).thenAnswer(
+            (_) async => const [OhosDevice(id: 'only-device')],
+          );
+
+          await runWithOverrides(command.run);
+
+          verify(() => logger.info('Using device only-device')).called(1);
+          verifyNever(
+            () => logger.chooseOne<OhosDevice>(
+              any(),
+              choices: any(named: 'choices'),
+              display: any(named: 'display'),
+              hint: any(named: 'hint'),
+            ),
+          );
+          verify(
+            () => ohosDeviceSigner.resignForDeviceInstall(any()),
+          ).called(1);
+          verify(
+            () => hdc.installApp(
+              packagePath: ohosResignedHapPath(),
+              deviceId: 'only-device',
+            ),
+          ).called(1);
+        });
+
+        test('prompts when multiple devices are connected', () async {
+          const devices = [
+            OhosDevice(id: 'device-a', transport: 'USB'),
+            OhosDevice(id: 'device-b', transport: 'TCP'),
+          ];
+          when(() => hdc.listDevices()).thenAnswer((_) async => devices);
+          when(
+            () => logger.chooseOne<OhosDevice>(
+              any(),
+              choices: any(named: 'choices'),
+              display: any(named: 'display'),
+              hint: any(named: 'hint'),
+            ),
+          ).thenReturn(devices.last);
+
+          await runWithOverrides(command.run);
+
+          verify(
+            () => hdc.installApp(
+              packagePath: ohosResignedHapPath(),
+              deviceId: 'device-b',
+            ),
+          ).called(1);
+        });
+
+        test('exits when no devices are connected', () async {
+          when(() => hdc.listDevices()).thenAnswer((_) async => []);
+
+          final result = await runWithOverrides(command.run);
+          expect(result, equals(ExitCode.software.code));
+          verify(
+            () => logger.err(
+              'No HarmonyOS devices found. Connect a device and enable hdc.',
+            ),
+          ).called(1);
+          verifyNever(
+            () => hdc.installApp(
+              packagePath: any(named: 'packagePath'),
+              deviceId: any(named: 'deviceId'),
+            ),
+          );
+        });
+      });
+
+      group('when querying for release artifact fails', () {
+        setUp(() {
+          when(
+            () => codePushClientWrapper.getReleaseArtifact(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+            ),
+          ).thenThrow(Exception('oops'));
+        });
+
+        test('exits with code 70', () async {
+          final result = await runWithOverrides(command.run);
+          expect(result, equals(ExitCode.software.code));
+          verify(
+            () => codePushClientWrapper.getReleaseArtifact(
+              appId: appId,
+              releaseId: releaseId,
+              arch: 'app',
+              platform: releasePlatform,
+            ),
+          ).called(1);
+        });
+      });
+
+      group('when preview artifact is cached', () {
+        setUp(() async {
+          await createOhosAppFile(
+            bundleName: bundleName,
+            mainAbility: mainAbility,
+          );
+        });
+
+        test('installs, launches, and streams hilog', () async {
+          final result = await runWithOverrides(command.run);
+          expect(result, equals(ExitCode.success.code));
+          verifyNever(
+            () => artifactManager.downloadWithProgressUpdates(
+              any(),
+              message: any(named: 'message'),
+              outputPath: any(named: 'outputPath'),
+            ),
+          );
+          verify(
+            () => ohosDeviceSigner.resignForDeviceInstall(any()),
+          ).called(1);
+          verify(
+            () => hdc.uninstallApp(
+              bundleName: bundleName,
+              deviceId: 'FMR0223B09023648',
+            ),
+          ).called(1);
+          verify(
+            () => hdc.installApp(
+              packagePath: ohosResignedHapPath(),
+              deviceId: 'FMR0223B09023648',
+            ),
+          ).called(1);
+          verify(
+            () => hdc.forceStop(
+              bundleName: bundleName,
+              deviceId: 'FMR0223B09023648',
+            ),
+          ).called(1);
+          verify(
+            () => hdc.startApp(
+              bundleName: bundleName,
+              ability: mainAbility,
+              deviceId: 'FMR0223B09023648',
+            ),
+          ).called(1);
+          verify(
+            () => hdc.hilog(deviceId: 'FMR0223B09023648'),
+          ).called(1);
+        });
+      });
+
+      group('when track is not stable', () {
+        setUp(() async {
+          when(
+            () => argResults['track'],
+          ).thenReturn(DeploymentTrack.staging.channel);
+          await createOhosAppFile(
+            bundleName: bundleName,
+            mainAbility: mainAbility,
+          );
+        });
+
+        test('warns that channel cannot be rewritten', () async {
+          final result = await runWithOverrides(command.run);
+          expect(result, equals(ExitCode.success.code));
+          verify(
+            () => logger.warn(
+              any(that: contains('cannot rewrite channel')),
+            ),
+          ).called(1);
+        });
+      });
+
+      group('when install fails', () {
+        setUp(() async {
+          await createOhosAppFile();
+          when(
+            () => hdc.installApp(
+              packagePath: any(named: 'packagePath'),
+              deviceId: any(named: 'deviceId'),
+            ),
+          ).thenThrow(Exception('install failed'));
+        });
+
+        test('exits with code 70', () async {
+          final result = await runWithOverrides(command.run);
+          expect(result, equals(ExitCode.software.code));
+          verify(() => progress.fail(any())).called(1);
+        });
       });
     });
 

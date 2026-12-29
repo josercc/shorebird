@@ -60,12 +60,30 @@ class Cache {
 
   /// Update all artifacts in the cache.
   ///
+  /// Ensures the default Flutter pin is installed first: several artifacts
+  /// (notably [PatchArtifact]) read `bin/internal/engine.version` from that
+  /// checkout. Packaged / local CLI installs pin `flutter.version` without
+  /// shipping the SDK, so a missing checkout used to surface as a cryptic
+  /// "Could not read …/engine.version" during `release` / `patch`.
+  ///
   /// [retryDelayFactor] is the delay between retries that doubles after every
   /// attempt. The default from the retry package is 200ms. This is settable for
   /// testing.
   Future<void> updateAll([
     Duration retryDelayFactor = const Duration(milliseconds: 200),
   ]) async {
+    try {
+      await shorebirdFlutter.ensureDefaultFlutterInstalled();
+    } on Exception catch (error) {
+      // Packaged installs pin engine.version next to flutter.version so patch
+      // artifact URLs still resolve without a Flutter checkout. Log and
+      // continue; callers that need the SDK will fail later with a clearer
+      // install error.
+      logger.detail(
+        'Could not ensure default Flutter is installed: $error',
+      );
+    }
+
     for (final artifact in _artifacts) {
       if (await artifact.isValid()) {
         continue;

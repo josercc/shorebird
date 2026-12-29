@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/string.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
+import 'package:shorebird_cli/src/ohos/ohos_build.dart';
 import 'package:shorebird_cli/src/ota/ota.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
@@ -25,6 +26,7 @@ import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
+import 'package:shorebird_cli/src/toolchain/flutterpatch_rc.dart';
 import 'package:shorebird_cli/src/version.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
@@ -223,6 +225,21 @@ Used by metax: market package → prod, otherwise → test.''',
         help:
             'OHOS only: re-download the hotfix engine even when the local '
             'rev already matches.',
+      )
+      ..addOption(
+        'local-engine',
+        help:
+            'OHOS only: overlay a local engine build onto the Flutter-OH '
+            'SDK cache before packaging (skips CDN). Accepts out/ab_dyn, '
+            'ohos-arm64-release dir, libflutter.so, or .zip. '
+            'Also: FLUTTERPATCH_LOCAL_ENGINE.',
+      )
+      ..addOption(
+        'local-gen-snapshot',
+        help:
+            'OHOS only: host gen_snapshot matching --local-engine '
+            '(default: <local-engine>/clang_arm64/gen_snapshot). '
+            'Also: FLUTTERPATCH_LOCAL_GEN_SNAPSHOT.',
       );
   }
 
@@ -431,8 +448,7 @@ Used by metax: market package → prod, otherwise → test.''',
           platform: releaser.releaseType.releasePlatform.name,
         );
 
-        final flutterVersionString = await shorebirdFlutter
-            .getVersionAndRevision();
+        final flutterVersionString = await _buildFlutterVersionLabel(releaser);
         logger.info(
           '''Building ${releaser.artifactDisplayName} with Flutter $flutterVersionString''',
         );
@@ -474,11 +490,17 @@ Used by metax: market package → prod, otherwise → test.''',
           releaseVersion: releaseVersion,
           flutterVersion: targetFlutterRevision,
           releasePlatform: releaser.releaseType.releasePlatform,
+          flutterVersionDisplay: flutterVersionString,
         );
 
         final release = await getOrCreateRelease(
           version: releaseVersion,
           releasePlatform: releaser.releaseType.releasePlatform,
+          // Control-plane "Flutter version" pill — OHOS must not report the
+          // Shorebird pin (e.g. 3.47.2) derived from flutterRevision.
+          flutterVersion: releaser.releaseType == ReleaseType.ohos
+              ? flutterVersionString
+              : null,
         );
         await prepareRelease(release: release, releaser: releaser);
         await releaser.uploadReleaseArtifacts(release: release, appId: appId);
@@ -725,13 +747,43 @@ For more information see: ${supportedFlutterVersionsUrl.toLink()}''');
     await releaser.assertArgsAreValid();
   }
 
-  /// Determines which Flutter version to use for the release. This will be
-  /// either the version specified by the user or the version provided by
-  /// [shorebirdEnv]. Will exit with [ExitCode.software] if the version
-  /// specified by the user is not found/supported.
-  Future<String> resolveTargetFlutterRevision() async {
-    if (flutterVersionArg == 'latest') return shorebirdEnv.flutterRevision;
+  /// Label shown in "Building … with Flutter …" logs.
+  ///
+  /// OHOS builds use the community Flutter-OH SDK (`flutter_ohos/<tag>`), not
+  /// the Shorebird Flutter pin — printing the Shorebird version here misleads.
+  Future<String> _buildFlutterVersionLabel(Releaser releaser) async {
+    if (releaser.releaseType == ReleaseType.ohos) {
+      final root = shorebirdEnv.getShorebirdProjectRoot();
+      if (root != null) {
+        return OhosBuildConfig.resolve(projectRoot: root).flutterVersionLabel;
+      }
+    }
+    return shorebirdFlutter.getVersionAndRevision();
+  }
 
+  /// Determines which Flutter version to use for the release. This will be
+  /// either the version specified by the user, the project `.flutterpatchrc`
+  /// pin, or the global [shorebirdEnv] default. Will exit with
+  /// [ExitCode.software] if the version specified by the user is not
+  /// found/supported.
+  Future<String> resolveTargetFlutterRevision() async {
+    if (flutterVersionArg == 'latest') {
+      final pinResolver = ShorebirdFlutterPinResolver();
+      final projectRev = pinResolver.projectFlutterRevision();
+      if (projectRev != null) return projectRev;
+
+      final projectVersion = pinResolver.projectFlutterVersion();
+      if (projectVersion != null) {
+        return _resolveRevisionOrExit(projectVersion);
+      }
+
+      return shorebirdEnv.flutterRevision;
+    }
+
+    return _resolveRevisionOrExit(flutterVersionArg);
+  }
+
+  Future<String> _resolveRevisionOrExit(String versionArg) async {
     try {
       await shorebirdFlutter.ensureDefaultFlutterInstalled();
     } on Exception catch (error) {
@@ -745,12 +797,10 @@ For more information see: ${supportedFlutterVersionsUrl.toLink()}''');
 
     final String? revision;
     try {
-      revision = await shorebirdFlutter.resolveFlutterRevision(
-        flutterVersionArg,
-      );
+      revision = await shorebirdFlutter.resolveFlutterRevision(versionArg);
     } on Exception catch (error) {
       logger.err('''
-Unable to determine revision for Flutter version: $flutterVersionArg.
+Unable to determine revision for Flutter version: $versionArg.
 $error''');
       throw ProcessExit(ExitCode.software.code);
     }
@@ -763,7 +813,7 @@ $error''');
         message: 'open an issue',
       );
       logger.err('''
-Version $flutterVersionArg not found. Please $openIssueLink to request a new version.
+Version $versionArg not found. Please $openIssueLink to request a new version.
 Use `flutterpatch flutter versions list` to list available versions.
 ''');
       throw ProcessExit(ExitCode.software.code);
@@ -881,9 +931,13 @@ ${summary.join('\n')}
 
   /// Fetches the release with version [version] from the server or creates a
   /// new release if none exists.
+  ///
+  /// [flutterVersion] is stored as the human-readable Flutter version on the
+  /// control plane. Pass the OHOS Flutter-OH pin for HarmonyOS releases.
   Future<Release> getOrCreateRelease({
     required String version,
     required ReleasePlatform releasePlatform,
+    String? flutterVersion,
   }) async {
     final tags = releaseTags;
     final existing = await codePushClientWrapper.maybeGetRelease(
@@ -896,6 +950,7 @@ ${summary.join('\n')}
           appId: appId,
           version: version,
           flutterRevision: shorebirdEnv.flutterRevision,
+          flutterVersion: flutterVersion,
           platform: releasePlatform,
           tags: tags,
         );

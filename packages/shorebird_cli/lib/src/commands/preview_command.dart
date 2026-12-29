@@ -20,6 +20,7 @@ import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_chooser.dart';
@@ -89,6 +90,15 @@ This is only applicable when previewing Android releases.''',
         help: '''
 Specifies the alias of the signing key you want to use.
 This is only applicable when previewing Android releases.''',
+      )
+      ..addFlag(
+        'skip-device-resign',
+        negatable: false,
+        help: '''
+Skip re-signing the HarmonyOS .app with the device (UDID) Profile before hdc install.
+By default, preview re-signs using HMS_DEVICE_SIGN_SCRIPT / sign_device_hap.sh /
+HMS_DEVICE_PROFILE materials so local install succeeds.
+This is only applicable when previewing HarmonyOS releases.''',
       )
       ..addFlag(
         'staging',
@@ -275,6 +285,11 @@ This is only applicable when previewing Android releases.''',
       }
     } else if (releasePlatform == ReleasePlatform.ios) {
       deviceId = await promptForIosDeviceId(deviceId: deviceId);
+    } else if (releasePlatform == ReleasePlatform.ohos) {
+      deviceId = await promptForOhosDeviceId(deviceId: deviceId);
+      if (deviceId == null) {
+        return ExitCode.software.code;
+      }
     }
 
     if (isModule) {
@@ -330,13 +345,12 @@ This is only applicable when previewing Android releases.''',
         release: release,
         track: track,
       ),
-      ReleasePlatform.ohos => () {
-        logger.err(
-          'flutterpatch preview does not support HarmonyOS yet; '
-          'install the .app via AGC App Test.',
-        );
-        return ExitCode.unavailable.code;
-      }(),
+      ReleasePlatform.ohos => installAndLaunchOhos(
+        appId: appId,
+        release: release,
+        track: track,
+        deviceId: deviceId,
+      ),
     };
   }
 
@@ -417,6 +431,53 @@ This is only applicable when previewing Android releases.''',
     }
 
     final chosen = logger.chooseOne<AndroidDevice>(
+      'Which device would you like to preview on?',
+      choices: devices,
+      display: (device) => device.displayName,
+      hint: 'Pass --device-id=<id> to preview on a specific device '
+          'without prompting.',
+    );
+    return chosen.id;
+  }
+
+  /// Resolves a HarmonyOS device id, prompting when multiple devices are
+  /// connected and `--device-id` was not provided.
+  ///
+  /// Returns `null` when no usable device is available.
+  Future<String?> promptForOhosDeviceId({String? deviceId}) async {
+    late final List<OhosDevice> devices;
+    try {
+      devices = await hdc.listDevices();
+    } on Exception catch (error) {
+      logger.err('$error');
+      return null;
+    }
+
+    if (deviceId != null) {
+      final matched = devices.firstWhereOrNull((d) => d.id == deviceId);
+      if (matched == null && devices.isNotEmpty) {
+        logger.warn(
+          'Device "$deviceId" was not found in the connected device list. '
+          'Continuing with the provided id.',
+        );
+      }
+      return deviceId;
+    }
+
+    if (devices.isEmpty) {
+      logger.err(
+        'No HarmonyOS devices found. Connect a device and enable hdc.',
+      );
+      return null;
+    }
+
+    if (devices.length == 1) {
+      final device = devices.single;
+      logger.info('Using device ${device.displayName}');
+      return device.id;
+    }
+
+    final chosen = logger.chooseOne<OhosDevice>(
       'Which device would you like to preview on?',
       choices: devices,
       display: (device) => device.displayName,
@@ -1270,6 +1331,159 @@ This is only applicable when previewing Android releases.''',
     });
 
     return process.exitCode;
+  }
+
+  /// Downloads the HarmonyOS `.app`, installs it with `hdc`, and streams hilog.
+  ///
+  /// The uploaded `.app` is installed as-is (already signed). Rewriting
+  /// `shorebird.yaml` channel inside the package would break the signature, so
+  /// `--track` is informational: use the channel baked into the release
+  /// artifact (stable by default).
+  Future<int> installAndLaunchOhos({
+    required String appId,
+    required Release release,
+    required DeploymentTrack track,
+    String? deviceId,
+  }) async {
+    const platform = ReleasePlatform.ohos;
+    late File appFile;
+    late ReleaseArtifact releaseAppArtifact;
+
+    try {
+      releaseAppArtifact = await codePushClientWrapper.getReleaseArtifact(
+        appId: appId,
+        releaseId: release.id,
+        arch: 'app',
+        platform: platform,
+      );
+    } on Exception catch (e, s) {
+      logger
+        ..err('Error getting release artifact: $e')
+        ..detail('Stack trace: $s');
+      return ExitCode.software.code;
+    }
+
+    try {
+      appFile = File(
+        getArtifactPath(
+          appId: appId,
+          release: release,
+          artifact: releaseAppArtifact,
+          platform: platform,
+          fileExtension: 'app',
+        ),
+      );
+
+      if (!appFile.existsSync()) {
+        appFile.createSync(recursive: true);
+        await artifactManager.downloadWithProgressUpdates(
+          Uri.parse(releaseAppArtifact.url),
+          message: 'Downloading ${releaseAppArtifact.arch}',
+          outputPath: appFile.path,
+        );
+      }
+    } on Exception catch (error) {
+      logger.err('$error');
+      return ExitCode.software.code;
+    }
+
+    late final OhosAppPackageInfo packageInfo;
+    try {
+      packageInfo = Hdc.readPackageInfo(appFile);
+    } on Exception catch (error) {
+      logger.err('$error');
+      return ExitCode.software.code;
+    }
+
+    if (track.channel != DeploymentTrack.stable.channel) {
+      logger.warn(
+        'HarmonyOS preview installs the signed .app as uploaded; '
+        'cannot rewrite channel="${track.channel}" without re-signing. '
+        'Using the channel baked into the release artifact.',
+      );
+    } else {
+      logger.info('Using ${track.channel} track (from release artifact)');
+    }
+
+    logger.info(
+      'This will reinstall ${packageInfo.bundleName} on the device.',
+    );
+
+    final skipDeviceResign = results['skip-device-resign'] == true;
+    late final List<File> packagesToInstall;
+    if (!skipDeviceResign) {
+      final resignProgress = logger.progress(
+        'Re-signing .app with device Profile',
+      );
+      try {
+        packagesToInstall = await ohosDeviceSigner.resignForDeviceInstall(
+          appFile,
+        );
+        resignProgress.complete();
+        for (final pkg in packagesToInstall) {
+          logger.detail('Install package: ${pkg.path}');
+        }
+      } on Exception catch (error) {
+        resignProgress.fail('$error');
+        return ExitCode.software.code;
+      }
+    } else {
+      logger.info('Skipping device Profile re-sign (--skip-device-resign)');
+      packagesToInstall = [appFile];
+    }
+
+    final uninstallProgress = logger.progress(
+      'Uninstalling existing ${packageInfo.bundleName}',
+    );
+    try {
+      await hdc.uninstallApp(
+        bundleName: packageInfo.bundleName,
+        deviceId: deviceId,
+      );
+      uninstallProgress.complete();
+    } on Exception catch (error) {
+      uninstallProgress.fail('$error');
+      return ExitCode.software.code;
+    }
+
+    final installProgress = logger.progress('Installing package');
+    try {
+      for (final pkg in packagesToInstall) {
+        await hdc.installApp(packagePath: pkg.path, deviceId: deviceId);
+      }
+      installProgress.complete();
+    } on Exception catch (error) {
+      installProgress.fail('$error');
+      return ExitCode.software.code;
+    }
+
+    final startProgress = logger.progress('Starting app');
+    try {
+      await hdc.forceStop(
+        bundleName: packageInfo.bundleName,
+        deviceId: deviceId,
+      );
+      await hdc.startApp(
+        bundleName: packageInfo.bundleName,
+        ability: packageInfo.mainAbility,
+        deviceId: deviceId,
+      );
+      startProgress.complete();
+    } on Exception catch (error) {
+      startProgress.fail('$error');
+      return ExitCode.software.code;
+    }
+
+    final hilogProcess = await hdc.hilog(deviceId: deviceId);
+    const decoder = Utf8Decoder(allowMalformed: true);
+    hilogProcess.stdout.listen((event) {
+      logger.info(decoder.convert(event));
+    });
+    hilogProcess.stderr.listen((event) {
+      logger.err(decoder.convert(event));
+    });
+
+    return hilogProcess.exitCode;
   }
 
   /// Installs and launches the release on iOS.

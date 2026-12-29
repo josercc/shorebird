@@ -96,6 +96,9 @@ void main() {
 
       when(() => mockAbi.current).thenReturn(Abi.macosX64);
       when(
+        () => shorebirdFlutter.ensureDefaultFlutterInstalled(),
+      ).thenAnswer((_) async {});
+      when(
         () => shorebirdFlutter.resolveFlutterVersion(any()),
       ).thenAnswer((_) async => null);
 
@@ -194,6 +197,18 @@ void main() {
     });
 
     group('updateAll', () {
+      test('ensures default Flutter is installed before updating', () async {
+        const exception = SocketException('test');
+        when(() => httpClient.send(any())).thenThrow(exception);
+        await expectLater(
+          runWithOverrides(() => cache.updateAll(Duration.zero)),
+          throwsA(isA<CacheUpdateFailure>()),
+        );
+        verify(
+          () => shorebirdFlutter.ensureDefaultFlutterInstalled(),
+        ).called(1);
+      });
+
       group('patch', () {
         group('fileName', () {
           group('when on Windows', () {

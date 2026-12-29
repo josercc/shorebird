@@ -114,16 +114,16 @@ class ShorebirdYaml {
   /// `preview.ios.host_project` is omitted.
   final String? ios;
 
-  /// HarmonyOS (ohos) hotfix build settings.
+  /// Optional legacy HarmonyOS keys (ignored for build paths).
   ///
-  /// Example:
-  /// ```yaml
-  /// ohos:
-  ///   workspace: /path/to/hotfix_workspace
-  ///   bundle_name: com.winner.metapp.hm
-  ///   build_script: scripts/demo_user_build.sh
-  /// ```
-  /// Also overridable via `FLUTTERPATCH_OHOS_WORKSPACE` / `_BUNDLE`.
+  /// Prefer:
+  /// - Flutter pin → `.flutterpatchrc` (`flutter use --ohos`)
+  /// - bundleName → `ohos/**/app.json5`
+  /// - builds → project root via `flutter build app` + built-in
+  ///   `tool/ohos_hotfix` dbc/linker pipeline
+  ///
+  /// `workspace` / `build_script` / `out_app` / `out_zip` are ignored.
+  /// Optional: `precheck_report` (relative path under the project).
   final Map<String, dynamic>? ohos;
 
   /// Optional overrides for Flutter module (`aar` / `ios-framework`) preview.

@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/ohos/ohos_build.dart';
 import 'package:shorebird_cli/src/ohos/ohos_engine_gate.dart';
 import 'package:shorebird_cli/src/ohos/ohos_entitlement.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
@@ -66,7 +67,9 @@ class OhosPatcher extends Patcher {
 
     // Prefer release .app vs newly built .app (same build that produced the
     // patch zip). Comparing release .app to hotfix.zip is meaningless.
-    final localApp = cfg.outApp.existsSync() ? cfg.outApp : null;
+    final builtApp = cfg.outApp;
+    final localApp =
+        (builtApp != null && builtApp.existsSync()) ? builtApp : null;
     DiffStatus status;
     if (localApp != null && releaseArchive.existsSync()) {
       status = await patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
@@ -95,6 +98,12 @@ class OhosPatcher extends Patcher {
 
   void _surfacePrecheckReport(OhosBuildConfig cfg) {
     final report = cfg.precheckReport;
+    if (report == null) {
+      logger.detail(
+        'ohos precheck_report unset in shorebird.yaml (skip surface precheck)',
+      );
+      return;
+    }
     if (!report.existsSync()) {
       logger.detail('ohos precheck report missing: ${report.path}');
       return;
@@ -143,6 +152,8 @@ class OhosPatcher extends Patcher {
   @override
   Future<File> buildPatchArtifact({String? releaseVersion}) async {
     final cfg = OhosBuildConfig.resolve(projectRoot: projectRoot);
+    // Host Dart SDK download is its own step — do not hide under Building.
+    await ohosFlutter.ensureHostDartSdk(cfg.flutterSdkRoot);
     final progress = logger.progress('Building ohos patch (hotfix.zip)');
     try {
       // Full compile so hotfix_module / animal changes are picked up.

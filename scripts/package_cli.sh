@@ -14,6 +14,7 @@
 #   flutterpatch/
 #     bin/flutterpatch[.exe]
 #     bin/internal/flutter.version
+#     tool/ohos_hotfix/          # dbc + linker pipeline (Python)
 #     INSTALL.txt
 #
 # One-click install (after publishing to cli_releases):
@@ -120,6 +121,21 @@ echo "==> dart compile exe → $STAGE/bin/$BIN_NAME"
   -o "$STAGE/bin/$BIN_NAME")
 
 cp "$ROOT/bin/internal/flutter.version" "$STAGE/bin/internal/flutter.version"
+if [[ -f "$ROOT/bin/internal/engine.version" ]]; then
+  cp "$ROOT/bin/internal/engine.version" "$STAGE/bin/internal/engine.version"
+fi
+
+# Vendored OHOS hotfix pipeline (dbc + linker). Resolved at runtime via
+# ~/.flutterpatch/tool/ohos_hotfix or FLUTTERPATCH_OHOS_HOTFIX_HOME.
+HOTFIX_SRC="$ROOT/packages/shorebird_cli/tool/ohos_hotfix"
+if [[ -f "$HOTFIX_SRC/run_pipeline.py" ]]; then
+  echo "==> copy tool/ohos_hotfix"
+  mkdir -p "$STAGE/tool"
+  rm -rf "$STAGE/tool/ohos_hotfix"
+  cp -R "$HOTFIX_SRC" "$STAGE/tool/ohos_hotfix"
+else
+  echo "Warning: missing $HOTFIX_SRC (ohos patch will fail)" >&2
+fi
 
 cat > "$STAGE/INSTALL.txt" <<EOF
 FlutterPatch CLI ${VERSION}
@@ -151,7 +167,8 @@ Manual install
 
 Notes
 -----
-- This package is an AOT binary + flutter.version pin.
+- This package is an AOT binary + flutter.version pin + tool/ohos_hotfix
+  (HarmonyOS dbc/linker pipeline for release baseline + patch zip).
 - The install script clones the Shorebird Flutter SDK into:
      ~/.flutterpatch/bin/cache/flutter/<revision>
   (or on first release/patch if you passed --skip-flutter).

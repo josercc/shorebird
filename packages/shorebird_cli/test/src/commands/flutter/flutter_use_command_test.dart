@@ -4,12 +4,14 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
+import 'package:shorebird_cli/src/toolchain/flutterpatch_rc.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
@@ -26,6 +28,8 @@ void main() {
     late ShorebirdFlutter shorebirdFlutter;
     late FlutterUseCommand command;
     late Directory flutterDirectory;
+    late Directory projectDir;
+    late Directory shorebirdRoot;
 
     R runWithOverrides<R>(R Function() body) {
       return runScoped(
@@ -45,6 +49,15 @@ void main() {
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
       flutterDirectory = Directory.systemTemp.createTempSync();
+      projectDir = Directory.systemTemp.createTempSync('fp_use_proj_');
+      shorebirdRoot = Directory.systemTemp.createTempSync('fp_use_root_');
+      File(p.join(projectDir.path, 'pubspec.yaml')).writeAsStringSync(
+        'name: demo\n',
+      );
+      Directory(
+        p.join(shorebirdRoot.path, 'bin', 'cache', 'flutter', revision),
+      ).createSync(recursive: true);
+
       command = runWithOverrides(FlutterUseCommand.new)
         ..testArgResults = argResults;
 
@@ -53,7 +66,33 @@ void main() {
       when(() => argResults['force']).thenReturn(false);
       when(() => argResults['flutter-root']).thenReturn(null);
       when(() => shorebirdEnv.flutterDirectory).thenReturn(flutterDirectory);
-      when(() => shorebirdEnv.setFlutterRevision(any())).thenAnswer((_) {});
+      when(() => shorebirdEnv.shorebirdRoot).thenReturn(shorebirdRoot);
+      when(
+        () => shorebirdEnv.findNearestAncestor(
+          where: any(named: 'where'),
+          cwd: any(named: 'cwd'),
+        ),
+      ).thenAnswer((invocation) {
+        final where =
+            invocation.namedArguments[#where] as File? Function(String);
+        final cwd =
+            invocation.namedArguments[#cwd] as Directory? ?? projectDir;
+        Directory? prev;
+        var dir = cwd;
+        while (prev?.path != dir.path) {
+          final file = where(dir.path);
+          if (file?.existsSync() ?? false) return file;
+          prev = dir;
+          dir = dir.parent;
+        }
+        return null;
+      });
+      when(
+        () => shorebirdEnv.getFlutterProjectRoot(),
+      ).thenReturn(projectDir);
+      when(
+        () => shorebirdEnv.getShorebirdProjectRoot(),
+      ).thenReturn(projectDir);
       when(
         () => shorebirdFlutter.ensureDefaultFlutterInstalled(),
       ).thenAnswer((_) async {});
@@ -74,14 +113,16 @@ void main() {
     });
 
     tearDown(() {
-      if (flutterDirectory.existsSync()) {
-        flutterDirectory.deleteSync(recursive: true);
+      for (final dir in [flutterDirectory, projectDir, shorebirdRoot]) {
+        if (dir.existsSync()) {
+          dir.deleteSync(recursive: true);
+        }
       }
     });
 
     test('has correct name and description', () {
       expect(command.name, equals('use'));
-      expect(command.description, contains('Set the default Flutter SDK'));
+      expect(command.description, contains('.flutterpatchrc'));
       expect(command.description, contains('--ohos'));
     });
 
@@ -91,7 +132,18 @@ void main() {
       final exitCode = await runWithOverrides(command.run);
 
       expect(exitCode, equals(ExitCode.usage.code));
-      verifyNever(() => shorebirdEnv.setFlutterRevision(any()));
+    });
+
+    test('exits with usage when no project root', () async {
+      when(() => shorebirdEnv.getFlutterProjectRoot()).thenReturn(null);
+      when(() => shorebirdEnv.getShorebirdProjectRoot()).thenReturn(null);
+
+      final exitCode = await runWithOverrides(command.run);
+
+      expect(exitCode, equals(ExitCode.usage.code));
+      verify(
+        () => logger.err(any(that: contains('No Flutter/Shorebird project'))),
+      ).called(1);
     });
 
     test('exits with software when version is not found', () async {
@@ -102,7 +154,6 @@ void main() {
       final exitCode = await runWithOverrides(command.run);
 
       expect(exitCode, equals(ExitCode.software.code));
-      verifyNever(() => shorebirdEnv.setFlutterRevision(any()));
     });
 
     test('exits with software when install fails', () async {
@@ -113,34 +164,28 @@ void main() {
       final exitCode = await runWithOverrides(command.run);
 
       expect(exitCode, equals(ExitCode.software.code));
-      verifyNever(() => shorebirdEnv.setFlutterRevision(any()));
     });
 
-    test('exits with software when pin write fails', () async {
-      when(
-        () => shorebirdEnv.setFlutterRevision(revision),
-      ).thenThrow(Exception('write failed'));
-
-      final exitCode = await runWithOverrides(command.run);
-
-      expect(exitCode, equals(ExitCode.software.code));
-      verify(
-        () => logger.err(any(that: contains('Failed to set default'))),
-      ).called(1);
-    });
-
-    test('installs, pins revision, and exits successfully', () async {
+    test('installs and writes project .flutterpatchrc', () async {
       final exitCode = await runWithOverrides(command.run);
 
       expect(exitCode, equals(ExitCode.success.code));
+      verifyNever(() => shorebirdEnv.setFlutterRevision(any()));
       verifyInOrder([
         () => shorebirdFlutter.ensureDefaultFlutterInstalled(),
         () => shorebirdFlutter.fetchRemoteRefs(),
         () => shorebirdFlutter.resolveFlutterRevision(version),
         () => shorebirdFlutter.installRevision(revision: revision),
-        () => shorebirdEnv.setFlutterRevision(revision),
-        () => logger.info(any(that: contains('Now using Flutter $version'))),
+        () => logger.info(any(that: contains('Project Flutter $version'))),
       ]);
+
+      final rcFile = File(p.join(projectDir.path, flutterpatchRcFileName));
+      expect(rcFile.existsSync(), isTrue);
+      final rc = FlutterpatchRc.fromJson(
+        jsonDecode(rcFile.readAsStringSync()) as Map<String, dynamic>,
+      );
+      expect(rc.flutter, equals(version));
+      expect(rc.flutterRevision, equals(revision));
     });
 
     group('when --json is passed', () {
@@ -164,7 +209,7 @@ void main() {
           ..testArgResults = argResults;
       });
 
-      test('emits JSON success', () async {
+      test('emits JSON success with project scope', () async {
         final exitCode = await captureStdout(
           () => runJsonWithOverrides(command.run),
           captured: stdoutOutput,
@@ -174,10 +219,10 @@ void main() {
         final json = jsonDecode(stdoutOutput.first) as Map<String, dynamic>;
         expect(json['status'], equals('success'));
         final data = json['data'] as Map<String, dynamic>;
+        expect(data['scope'], equals('project'));
         expect(data['version'], equals(version));
         expect(data['revision'], equals(revision));
-        expect(data['path'], equals(flutterDirectory.path));
-        verify(() => shorebirdEnv.setFlutterRevision(revision)).called(1);
+        expect(data['config'], contains(flutterpatchRcFileName));
         verifyNever(() => logger.info(any()));
       });
     });

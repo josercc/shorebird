@@ -19,6 +19,7 @@ import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos_build.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -122,6 +123,21 @@ class CodePushClientWrapper {
     return codePushClient.createApp(
       displayName: displayName,
       organizationId: organizationId,
+    );
+  }
+
+  /// Bind [packageName] for [platform] on [appId] (control_api platforms API).
+  ///
+  /// Idempotent when already bound. Used by `flutterpatch init --ohos`.
+  Future<void> createAppPlatform({
+    required String appId,
+    required String platform,
+    required String packageName,
+  }) {
+    return codePushClient.createAppPlatform(
+      appId: appId,
+      platform: platform,
+      packageName: packageName,
     );
   }
 
@@ -396,23 +412,32 @@ Please create a release using "flutterpatch release" and try again.
 
   /// Creates a release for the given [appId], [version], [flutterRevision], and
   /// [platform].
+  ///
+  /// [flutterVersion] overrides the version label stored on the control plane.
+  /// When null, the label is resolved from [flutterRevision] via the Shorebird
+  /// Flutter pin (correct for Android/iOS). OHOS releases must pass the
+  /// Flutter-OH pin explicitly — building uses `flutter_ohos/<tag>`, not the
+  /// Shorebird Flutter revision.
   Future<Release> createRelease({
     required String appId,
     required String version,
     required String flutterRevision,
     required ReleasePlatform platform,
+    String? flutterVersion,
     List<String>? tags,
   }) async {
     final createReleaseProgress = logger.progress('Creating release');
-    final flutterVersion = await shorebirdFlutter.getVersionForRevision(
-      flutterRevision: flutterRevision,
-    );
+    final resolvedFlutterVersion =
+        flutterVersion ??
+        await shorebirdFlutter.getVersionForRevision(
+          flutterRevision: flutterRevision,
+        );
     try {
       final release = await codePushClient.createRelease(
         appId: appId,
         version: version,
         flutterRevision: flutterRevision,
-        flutterVersion: flutterVersion,
+        flutterVersion: resolvedFlutterVersion,
         tags: tags,
       );
       await codePushClient.updateReleaseStatus(
@@ -2118,8 +2143,11 @@ Release artifacts were cloned; re-run baselines manually:
         return _readIosBundleIdFromProject(root);
       }
       if (platform == ReleasePlatform.ohos) {
-        return Platform.environment['FLUTTERPATCH_OHOS_BUNDLE'] ??
-            'com.winner.metapp.hm';
+        final root =
+            projectRoot ?? shorebirdEnv.getFlutterProjectRoot()?.path;
+        return OhosBuildConfig.resolveBundleName(
+          projectRoot: Directory(root ?? Directory.current.path),
+        );
       }
     } on Object catch (e) {
       logger.detail('Could not resolve store package name: $e');

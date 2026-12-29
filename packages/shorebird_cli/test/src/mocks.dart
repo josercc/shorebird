@@ -29,7 +29,7 @@ import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/network_checker.dart';
-import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
+import 'package:shorebird_cli/src/ohos/ohos.dart';
 import 'package:shorebird_cli/src/os/os.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
@@ -111,6 +111,10 @@ class MockFlavorValidator extends Mock implements FlavorValidator {}
 class MockGit extends Mock implements Git {}
 
 class MockGradlew extends Mock implements Gradlew {}
+
+class MockHdc extends Mock implements Hdc {}
+
+class MockOhosDeviceSigner extends Mock implements OhosDeviceSigner {}
 
 class MockHttpClient extends Mock implements http.Client {}
 

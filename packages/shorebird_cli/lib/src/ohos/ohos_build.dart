@@ -1,138 +1,362 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
+import 'package:shorebird_cli/src/ohos/ohos_hotfix_pipeline.dart';
+import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_cli/src/toolchain/flutterpatch_rc.dart';
 import 'package:yaml/yaml.dart';
 
 /// Resolves HarmonyOS (ohos) build settings for flutterpatch release/patch.
 ///
-/// Config sources (later overrides earlier):
-/// 1. Env `FLUTTERPATCH_OHOS_WORKSPACE`
-/// 2. Optional `ohos:` map in shorebird.yaml
-/// 3. The Flutter project root when it already contains the build script
+/// The Flutter **project root** is the build workspace. No
+/// `shorebird.yaml` `ohos.workspace` / `out_app` / `out_zip` required.
 ///
-/// There is **no** machine-specific default path. Outsiders must set workspace
-/// explicitly or keep the ohos toolchain scripts inside the Flutter project.
+/// Default artifacts (under the project):
+/// - `.app` → `build/ohos/app/*.app` (from `flutter build app`)
+/// - baseline → `build/ohos/flutterpatch/baseline/` (dbc/linker input)
+/// - `hotfix.zip` → `build/ohos/flutterpatch/hotfix.zip` (dbc+linker pipeline)
 class OhosBuildConfig {
   OhosBuildConfig({
-    required this.workspace,
+    required this.projectRoot,
     required this.bundleName,
-    required this.releaseScript,
-    required this.outAppRel,
-    required this.outZipRel,
+    required this.flutterBinary,
+    this.precheckReportRel,
   });
 
-  /// Hotfix packaging workspace (scripts + output/).
-  final Directory workspace;
+  /// Flutter project root (`pubspec.yaml` + `ohos/`).
+  final Directory projectRoot;
 
-  /// HarmonyOS bundleName (AGC / bm dump).
+  /// HarmonyOS bundleName (from app.json5 / override).
   final String bundleName;
 
-  /// Absolute path to release build script (bash).
-  final String releaseScript;
+  /// Absolute path to the OHOS-pinned `flutter` binary.
+  final String flutterBinary;
 
-  /// .app path relative to [workspace].
-  final String outAppRel;
+  /// Optional precheck JSON relative to [projectRoot].
+  final String? precheckReportRel;
 
-  /// hotfix.zip path relative to [workspace].
-  final String outZipRel;
+  /// Alias used by engine mirror / callers that previously said "workspace".
+  Directory get workspace => projectRoot;
 
-  File get outApp => File(p.join(workspace.path, outAppRel));
-  File get outZip => File(p.join(workspace.path, outZipRel));
+  /// Stable flutterpatch output directory.
+  Directory get flutterpatchOutDir => Directory(
+        p.join(projectRoot.path, 'build', 'ohos', 'flutterpatch'),
+      );
 
-  /// Patch-time surface precheck JSON written by `scripts/precheck_patch_surface.py`.
-  File get precheckReport =>
-      File(p.join(workspace.path, 'temp/demo_user/out/precheck_patch_surface.json'));
+  /// Default hotfix.zip path.
+  File get outZip => File(
+        p.join(flutterpatchOutDir.path, 'hotfix.zip'),
+      );
+
+  /// Relative path string for logs (patcher messages).
+  String get outAppRel => 'build/ohos/app/*.app';
+
+  /// Relative path string for logs.
+  String get outZipRel => 'build/ohos/flutterpatch/hotfix.zip';
+
+  /// Best-effort signed `.app` from the last `flutter build app`.
+  File? get outApp {
+    final found = findBuiltApp(projectRoot);
+    return found;
+  }
+
+  /// Patch-time surface precheck JSON, if configured or present at default.
+  File? get precheckReport {
+    final rel = precheckReportRel?.trim();
+    if (rel != null && rel.isNotEmpty) {
+      return File(
+        p.isAbsolute(rel) ? rel : p.join(projectRoot.path, rel),
+      );
+    }
+    final fallback = File(
+      p.join(flutterpatchOutDir.path, 'precheck_patch_surface.json'),
+    );
+    return fallback.existsSync() ? fallback : null;
+  }
+
+  /// Resolve HarmonyOS `bundleName` for init / upload binding.
+  ///
+  /// Order: [explicit] → `FLUTTERPATCH_OHOS_BUNDLE` → project
+  /// `ohos/**/app.json5` (`bundleName`). Not read from `shorebird.yaml`.
+  static String? resolveBundleName({
+    required Directory projectRoot,
+    String? explicit,
+  }) {
+    final fromExplicit = explicit?.trim();
+    if (fromExplicit != null && fromExplicit.isNotEmpty) {
+      return fromExplicit;
+    }
+
+    final env = Platform.environment['FLUTTERPATCH_OHOS_BUNDLE']?.trim();
+    if (env != null && env.isNotEmpty) return env;
+
+    final inferred = _inferBundleNameFromProject(projectRoot);
+    if (inferred != null && inferred.isNotEmpty) return inferred;
+
+    return null;
+  }
+
+  /// Newest `*.app` from Flutter-OH / flutterpatch staging dirs.
+  ///
+  /// Searches (in order of preference after mtime):
+  /// - `build/ohos/app/*.app` (flutterpatch staging)
+  /// - `ohos/build/outputs/**/*.app` (Flutter-OH / hvigor default)
+  static File? findBuiltApp(Directory projectRoot) {
+    final apps = <File>[];
+    void collect(String relative, {required bool recursive}) {
+      final dir = Directory(p.join(projectRoot.path, relative));
+      if (!dir.existsSync()) return;
+      final entities = recursive
+          ? dir.listSync(recursive: true, followLinks: false)
+          : dir.listSync(followLinks: false);
+      for (final entity in entities) {
+        if (entity is! File) continue;
+        if (!entity.path.toLowerCase().endsWith('.app')) continue;
+        apps.add(entity);
+      }
+    }
+
+    collect('build/ohos/app', recursive: false);
+    collect('ohos/build/outputs', recursive: true);
+    if (apps.isEmpty) return null;
+
+    int score(File f) {
+      final name = p.basename(f.path).toLowerCase();
+      // Prefer device/profile-signed packages when several exist.
+      if (name.contains('signed') && !name.contains('unsigned')) return 2;
+      if (name.contains('unsigned')) return 0;
+      return 1;
+    }
+
+    apps.sort((a, b) {
+      final byScore = score(b).compareTo(score(a));
+      if (byScore != 0) return byScore;
+      return b.statSync().modified.compareTo(a.statSync().modified);
+    });
+    return apps.first;
+  }
 
   static OhosBuildConfig resolve({required Directory projectRoot}) {
-    final rawOhos = _readOhosMap(projectRoot);
-    final envWs = Platform.environment['FLUTTERPATCH_OHOS_WORKSPACE'];
-    final wsPath = (envWs != null && envWs.trim().isNotEmpty)
-        ? envWs.trim()
-        : (rawOhos['workspace']?.toString() ??
-            _workspaceFromProject(projectRoot, rawOhos));
-    final workspace = Directory(p.normalize(wsPath));
-    if (!workspace.existsSync()) {
+    if (!projectRoot.existsSync()) {
+      throw StateError('Flutter project root missing: ${projectRoot.path}');
+    }
+    if (!File(p.join(projectRoot.path, 'pubspec.yaml')).existsSync()) {
       throw StateError(
-        'ohos workspace missing: ${workspace.path}\n'
-        'Set FLUTTERPATCH_OHOS_WORKSPACE or shorebird.yaml:\n'
-        '  ohos:\n'
-        '    workspace: /path/to/hotfix_workspace\n'
-        'Or place scripts/demo_user_build.sh inside the Flutter project root.',
+        'Not a Flutter project (missing pubspec.yaml): ${projectRoot.path}',
+      );
+    }
+    final ohosDir = Directory(p.join(projectRoot.path, 'ohos'));
+    if (!ohosDir.existsSync()) {
+      throw StateError(
+        'Missing ohos/ directory under ${projectRoot.path}. '
+        'HarmonyOS release/patch require a Flutter-OH project.',
       );
     }
 
-    final scriptRel = Platform.environment['FLUTTERPATCH_OHOS_BUILD_SCRIPT'] ??
-        rawOhos['build_script']?.toString() ??
-        'scripts/demo_user_build.sh';
-    final script = p.isAbsolute(scriptRel)
-        ? scriptRel
-        : p.join(workspace.path, scriptRel);
-    if (!File(script).existsSync()) {
-      throw StateError('ohos build script missing: $script');
+    final bundleName = resolveBundleName(projectRoot: projectRoot);
+    if (bundleName == null || bundleName.isEmpty) {
+      throw StateError(
+        'HarmonyOS bundleName not found.\n'
+        'Set bundleName in ohos/**/app.json5, or pass --bundle-name / '
+        'FLUTTERPATCH_OHOS_BUNDLE.',
+      );
+    }
+
+    final flutterBin = _resolveFlutterBinary(projectRoot: projectRoot);
+    final rawOhos = _readOhosMap(projectRoot);
+    final precheck = rawOhos['precheck_report']?.toString().trim();
+
+    // Soft-deprecate leftover yaml keys that used to be required.
+    for (final key in ['workspace', 'build_script', 'out_app', 'out_zip']) {
+      final value = rawOhos[key]?.toString().trim();
+      if (value != null && value.isNotEmpty) {
+        logger.warn(
+          'shorebird.yaml ohos.$key is ignored. '
+          'Builds use the Flutter project root, `flutter build app`, and '
+          'the built-in dbc/linker pipeline under tool/ohos_hotfix.',
+        );
+        break;
+      }
     }
 
     return OhosBuildConfig(
-      workspace: workspace,
-      bundleName: Platform.environment['FLUTTERPATCH_OHOS_BUNDLE'] ??
-          rawOhos['bundle_name']?.toString() ??
-          'com.winner.metapp.hm',
-      releaseScript: script,
-      outAppRel: rawOhos['out_app']?.toString() ??
-          'output/demo_user/metapp_hm_hotfix_demo-release-signed.app',
-      outZipRel:
-          rawOhos['out_zip']?.toString() ?? 'output/demo_user/hotfix.zip',
+      projectRoot: projectRoot,
+      bundleName: bundleName,
+      flutterBinary: flutterBin,
+      precheckReportRel:
+          (precheck != null && precheck.isNotEmpty) ? precheck : null,
     );
   }
 
-  /// Runs gallery release build → signed `.app` (+ baseline `hotfix.zip`).
+  /// OHOS Flutter SDK root derived from [flutterBinary].
+  Directory get flutterSdkRoot =>
+      Directory(p.dirname(p.dirname(flutterBinary)));
+
+  /// User-facing OHOS Flutter version for build logs (not Shorebird pin).
+  ///
+  /// Prefer the `flutter_ohos/<tag>` cache directory name (e.g.
+  /// `3.41.9+ohos-1.0.4`), then fall back to the active OHOS selection.
+  String get flutterVersionLabel {
+    final rootName = p.basename(flutterSdkRoot.path).trim();
+    if (rootName.isNotEmpty && rootName != 'flutter_ohos') {
+      return rootName;
+    }
+    final current = ohosFlutter.currentVersion?.trim();
+    if (current != null && current.isNotEmpty) return current;
+    return rootName.isEmpty ? 'unknown' : rootName;
+  }
+
+  /// Runs `flutter build app --release` and captures dbc/linker baseline.
   Future<File> buildReleaseApp({
     String? versionName,
     String? versionCode,
   }) async {
-    final env = Map<String, String>.from(Platform.environment);
-    if (versionName != null && versionName.isNotEmpty) {
-      env['DEMO_VERSION_NAME'] = versionName;
-    }
-    if (versionCode != null && versionCode.isNotEmpty) {
-      env['DEMO_VERSION_CODE'] = versionCode;
-    }
-    final r = await Process.run(
-      'bash',
-      [releaseScript, '--mode', 'gallery'],
-      workingDirectory: workspace.path,
-      environment: env,
+    flutterpatchOutDir.createSync(recursive: true);
+    await _runFlutterBuildApp(
+      versionName: versionName,
+      versionCode: versionCode,
     );
-    stdout.write(r.stdout);
-    stderr.write(r.stderr);
-    if (r.exitCode != 0) {
-      throw StateError('ohos release build failed rc=${r.exitCode}');
+    final app = findBuiltApp(projectRoot);
+    if (app == null || !app.existsSync()) {
+      throw StateError(
+        'flutter build app finished but no .app under '
+        '${p.join(projectRoot.path, 'build', 'ohos', 'app')} or '
+        '${p.join(projectRoot.path, 'ohos', 'build', 'outputs')}',
+      );
     }
-    if (!outApp.existsSync()) {
-      throw StateError('expected .app missing: ${outApp.path}');
+    _stageBuiltApp(projectRoot, app);
+    assertAppContainsHotfixEngine(app);
+
+    // Baseline AOT for later `flutterpatch patch` (dbc/linker).
+    try {
+      await OhosHotfixPipeline(
+        projectRoot: projectRoot,
+        flutterRoot: flutterSdkRoot,
+      ).captureBaseline();
+    } on Object catch (error) {
+      logger.warn(
+        'OHOS hotfix baseline capture failed (patch will need a re-release): '
+        '$error',
+      );
     }
-    return outApp;
+    return app;
   }
 
-  /// Rebuilds slim `hotfix.zip` (and signed `.app`) for the patch path.
+  /// Copy Flutter-OH output into `build/ohos/app/` when that staging dir
+  /// does not already contain the file (keeps releaser paths stable).
+  static void _stageBuiltApp(Directory projectRoot, File app) {
+    final stagedDir = Directory(p.join(projectRoot.path, 'build', 'ohos', 'app'))
+      ..createSync(recursive: true);
+    final staged = File(p.join(stagedDir.path, p.basename(app.path)));
+    if (p.equals(app.path, staged.path)) return;
+    app.copySync(staged.path);
+    logger.info('Staged ${p.basename(app.path)} → ${staged.path}');
+  }
+
+  /// Fail release early if the packaged `.app` still has a community engine.
+  static void assertAppContainsHotfixEngine(File app) {
+    final r = Process.runSync('python3', [
+      '-c',
+      r'''
+import sys, zipfile, io
+from pathlib import Path
+needle = b"DartHotfix_PrepareEx"
+app = Path(sys.argv[1])
+with zipfile.ZipFile(app) as z:
+    haps = [n for n in z.namelist() if n.endswith(".hap")]
+    if not haps:
+        print("no_hap")
+        sys.exit(2)
+    found_so = False
+    for hap in haps:
+        with zipfile.ZipFile(io.BytesIO(z.read(hap))) as hz:
+            for n in hz.namelist():
+                if not n.endswith("libflutter.so"):
+                    continue
+                found_so = True
+                data = hz.read(n)
+                if needle in data:
+                    print("ok")
+                    sys.exit(0)
+    print("missing_probe" if found_so else "no_libflutter")
+    sys.exit(1)
+''',
+      app.path,
+    ]);
+    final status = (r.stdout as String).trim();
+    if (r.exitCode == 0 && status == 'ok') {
+      logger.info(
+        'Verified DartHotfix_PrepareEx in ${p.basename(app.path)}',
+      );
+      return;
+    }
+    stderr.write(r.stderr);
+    throw StateError(
+      'Built ${app.path} is missing hotfix engine marker '
+      'DartHotfix_PrepareEx (probe=$status).\n'
+      'flutterpatch should wire libflutter.so into arm64_v8a_release.har '
+      'before `flutter build app`. Re-run after '
+      '`flutterpatch flutter use <version> --ohos` (or release again).',
+    );
+  }
+
+  /// Builds patch `.app` + slim `hotfix.zip` via the built-in dbc/linker
+  /// pipeline (`tool/ohos_hotfix/run_pipeline.py`).
   Future<File> buildPatchZip({bool full = true}) async {
-    final env = Map<String, String>.from(Platform.environment);
-    final args = <String>['--mode', 'gallery'];
-    if (!full) args.add('--skip-compile');
+    flutterpatchOutDir.createSync(recursive: true);
+    // Keep a fresh host .app for archive diffs.
+    await _runFlutterBuildApp();
+
+    final zip = await OhosHotfixPipeline(
+      projectRoot: projectRoot,
+      flutterRoot: flutterSdkRoot,
+    ).buildHotfixZip();
+    return zip;
+  }
+
+  Future<void> _runFlutterBuildApp({
+    String? versionName,
+    String? versionCode,
+  }) async {
+    if (!File(flutterBinary).existsSync()) {
+      throw StateError(
+        'OHOS Flutter binary missing: $flutterBinary\n'
+        'Run: flutterpatch flutter use <version> --ohos',
+      );
+    }
+    final args = <String>['build', 'app', '--release'];
+    final name = versionName?.trim();
+    final code = versionCode?.trim();
+    if (name != null && name.isNotEmpty) {
+      args.addAll(['--build-name', name]);
+    }
+    if (code != null && code.isNotEmpty) {
+      args.addAll(['--build-number', code]);
+    }
+
+    // Host SDK ≤API24 lacks AutoFill(API26) types used by Flutter-OH embedding.
+    ohosFlutter.patchAutofillForHostSdk(
+      flutterRoot: flutterSdkRoot,
+      projectOhosDir: Directory(p.join(projectRoot.path, 'ohos')),
+    );
+
+    logger.info('Running: $flutterBinary ${args.join(' ')}');
     final r = await Process.run(
-      'bash',
-      [releaseScript, ...args],
-      workingDirectory: workspace.path,
-      environment: env,
+      flutterBinary,
+      args,
+      workingDirectory: projectRoot.path,
+      environment: {
+        ...Platform.environment,
+        'FLUTTER_ROOT': p.dirname(p.dirname(flutterBinary)),
+      },
     );
     stdout.write(r.stdout);
     stderr.write(r.stderr);
     if (r.exitCode != 0) {
-      throw StateError('ohos patch build failed rc=${r.exitCode}');
+      throw StateError('flutter build app failed rc=${r.exitCode}');
     }
-    if (!outZip.existsSync()) {
-      throw StateError('expected hotfix.zip missing: ${outZip.path}');
-    }
-    return outZip;
   }
 
   static String readVersionFromApp(File app) {
@@ -163,27 +387,61 @@ print(f"{vn}+{vc}")
     return (r.stdout as String).trim();
   }
 
-  /// Prefer project root when it already vendors the ohos build script.
-  static String _workspaceFromProject(
-    Directory projectRoot,
-    Map<dynamic, dynamic> rawOhos,
-  ) {
-    final scriptRel = rawOhos['build_script']?.toString() ??
-        'scripts/demo_user_build.sh';
-    final candidate = p.isAbsolute(scriptRel)
-        ? scriptRel
-        : p.join(projectRoot.path, scriptRel);
-    if (File(candidate).existsSync()) {
-      return projectRoot.path;
+  static String _resolveFlutterBinary({required Directory projectRoot}) {
+    final fromEnv = Platform.environment['FLUTTER_ROOT']?.trim();
+    if (fromEnv != null && fromEnv.isNotEmpty) {
+      final bin = ohosFlutter.flutterBinaryFor(Directory(fromEnv));
+      if (bin.existsSync()) return bin.path;
     }
+
+    final current = ohosFlutter.currentFlutterRoot;
+    if (current != null) {
+      final bin = ohosFlutter.flutterBinaryFor(current);
+      if (bin.existsSync()) return bin.path;
+    }
+
+    final rc = FlutterpatchRcStore().load(cwd: projectRoot);
+    final pin = rc.ohos?.flutter ?? ohosFlutter.currentVersion;
+    if (pin != null && pin.isNotEmpty) {
+      String installRoot;
+      try {
+        installRoot = shorebirdEnv.shorebirdRoot.path;
+      } on Object {
+        installRoot = p.join(
+          Platform.environment['HOME'] ??
+              Platform.environment['USERPROFILE'] ??
+              '',
+          '.flutterpatch',
+        );
+      }
+      for (final tag in _candidateCacheTags(pin)) {
+        final dir = Directory(
+          p.join(installRoot, 'bin', 'cache', 'flutter_ohos', tag),
+        );
+        final bin = ohosFlutter.flutterBinaryFor(dir);
+        if (bin.existsSync()) return bin.path;
+      }
+    }
+
     throw StateError(
-      'ohos workspace not configured.\n'
-      'Set FLUTTERPATCH_OHOS_WORKSPACE, or add to shorebird.yaml:\n'
-      '  ohos:\n'
-      '    workspace: /path/to/hotfix_workspace\n'
-      'Or copy scripts/demo_user_build.sh into this project and re-run.\n'
-      'Checked project root: ${projectRoot.path}',
+      'No OHOS Flutter SDK found.\n'
+      'Run: flutterpatch flutter use <version> --ohos\n'
+      'or set FLUTTER_ROOT to a CPF Flutter-OH SDK with hotfix engine.',
     );
+  }
+
+  static List<String> _candidateCacheTags(String pin) {
+    final trimmed = pin.trim();
+    final tags = <String>{trimmed};
+    // pin id 3.41.9 → community tag often 3.41.9+ohos-1.0.4
+    if (RegExp(r'^\d+\.\d+\.\d+$').hasMatch(trimmed)) {
+      tags.add('$trimmed+ohos-1.0.4');
+    }
+    // displayVersion may already be communityTag or flutterVersion
+    if (trimmed.contains('+ohos') && trimmed.endsWith('-hotfix')) {
+      tags.add(trimmed.replaceFirst(RegExp(r'-hotfix$'), ''));
+    }
+    return tags.toList();
   }
 
   static Map<dynamic, dynamic> _readOhosMap(Directory projectRoot) {
@@ -198,5 +456,28 @@ print(f"{vn}+{vc}")
       // ignore malformed
     }
     return const {};
+  }
+
+  /// Best-effort read of `bundleName` from HarmonyOS `app.json5` files.
+  static String? _inferBundleNameFromProject(Directory projectRoot) {
+    final ohosRoot = Directory(p.join(projectRoot.path, 'ohos'));
+    if (!ohosRoot.existsSync()) return null;
+
+    final bundleNamePattern = RegExp(
+      r'''["']?bundleName["']?\s*:\s*["']([^"']+)["']''',
+    );
+    try {
+      for (final entity in ohosRoot.listSync(recursive: true)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (name != 'app.json5' && name != 'app.json') continue;
+        final match = bundleNamePattern.firstMatch(entity.readAsStringSync());
+        final value = match?.group(1)?.trim();
+        if (value != null && value.isNotEmpty) return value;
+      }
+    } on Object {
+      // ignore IO / permission errors during inference
+    }
+    return null;
   }
 }

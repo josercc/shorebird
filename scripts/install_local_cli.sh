@@ -271,10 +271,39 @@ chmod +x "$OUT_BIN"
 trap - EXIT
 
 cp "$PIN_SRC" "$INTERNAL_DIR/flutter.version"
+# Packaged engine pin lets cache.updateAll resolve patch artifact URLs before
+# the Flutter SDK checkout exists (see ShorebirdEnv.shorebirdEngineRevision).
+ENGINE_PIN_SRC="$REPO_ROOT/bin/internal/engine.version"
+if [[ -f "$ENGINE_PIN_SRC" ]]; then
+  cp "$ENGINE_PIN_SRC" "$INTERNAL_DIR/engine.version"
+fi
+
+PIN_REV="$(tr -d '[:space:]' <"$INTERNAL_DIR/flutter.version")"
+FLUTTER_SDK_DIR="$BIN_DIR/cache/flutter/$PIN_REV"
+ENGINE_VERSION_FILE="$FLUTTER_SDK_DIR/bin/internal/engine.version"
+
+HOTFIX_SRC="$REPO_ROOT/packages/shorebird_cli/tool/ohos_hotfix"
+if [[ -f "$HOTFIX_SRC/run_pipeline.py" ]]; then
+  echo "==> copy tool/ohos_hotfix"
+  mkdir -p "$INSTALL_ROOT/tool"
+  rm -rf "$INSTALL_ROOT/tool/ohos_hotfix"
+  cp -R "$HOTFIX_SRC" "$INSTALL_ROOT/tool/ohos_hotfix"
+else
+  echo "Warning: missing $HOTFIX_SRC (ohos patch will fail)" >&2
+fi
 
 echo "==> Done"
 echo "    binary:  $OUT_BIN"
-echo "    version pin: $INTERNAL_DIR/flutter.version ($(tr -d '[:space:]' <"$INTERNAL_DIR/flutter.version"))"
+echo "    version pin: $INTERNAL_DIR/flutter.version ($PIN_REV)"
+if [[ -f "$INSTALL_ROOT/tool/ohos_hotfix/run_pipeline.py" ]]; then
+  echo "    ohos hotfix: $INSTALL_ROOT/tool/ohos_hotfix"
+fi
+if [[ ! -f "$ENGINE_VERSION_FILE" ]]; then
+  echo
+  echo "Note: Flutter SDK for pin $PIN_REV is not installed yet."
+  echo "  First release/patch/doctor will download it automatically, or run:"
+  echo "  flutterpatch doctor"
+fi
 if ! command -v flutterpatch >/dev/null 2>&1 \
   || [[ "$(command -v flutterpatch)" != "$OUT_BIN" && "$(realpath "$(command -v flutterpatch)" 2>/dev/null || true)" != "$OUT_BIN" ]]; then
   echo

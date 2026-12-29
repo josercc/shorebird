@@ -152,11 +152,11 @@ class ShorebirdProcess {
     String? workingDirectory,
     ProcessStartMode mode = ProcessStartMode.normal,
   }) {
-    final resolvedEnvironment = environment ?? {};
-    if (useVendedFlutter) {
-      // Note: this will overwrite existing environment values.
-      resolvedEnvironment.addAll(_environmentOverrides(executable: executable));
-    }
+    final resolvedEnvironment = _resolveEnvironment(
+      environment,
+      executable: executable,
+      useVendedFlutter: useVendedFlutter,
+    );
     final resolvedExecutable = _resolveExecutable(
       executable,
       useVendedFlutter: useVendedFlutter,
@@ -185,7 +185,11 @@ class ShorebirdProcess {
     required String executable,
     required bool useVendedFlutter,
   }) {
-    final resolvedEnvironment = baseEnvironment ?? {};
+    // Always copy: callers may pass a const/unmodifiable map (e.g. git probe
+    // with `GIT_TERMINAL_PROMPT=0`), and we may add Flutter env overrides.
+    final resolvedEnvironment = <String, String>{
+      ...?baseEnvironment,
+    };
     if (useVendedFlutter) {
       // Note: this will overwrite existing environment values.
       resolvedEnvironment.addAll(_environmentOverrides(executable: executable));

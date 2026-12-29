@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/commands/flutter/flutter_revision_arg.dart';
@@ -44,6 +46,19 @@ class FlutterInstallCommand extends ShorebirdCommand
         abbr: 'f',
         help: 'Reinstall the OHOS hotfix engine even if already present.',
         negatable: false,
+      )
+      ..addOption(
+        'local-engine',
+        help:
+            'OHOS only: install from a local engine build instead of CDN '
+            '(out/ab_dyn, ohos-arm64-release, libflutter.so, or .zip). '
+            'Also: FLUTTERPATCH_LOCAL_ENGINE.',
+      )
+      ..addOption(
+        'local-gen-snapshot',
+        help:
+            'OHOS only: host gen_snapshot for --local-engine. '
+            'Also: FLUTTERPATCH_LOCAL_GEN_SNAPSHOT.',
       );
   }
 
@@ -76,6 +91,11 @@ class FlutterInstallCommand extends ShorebirdCommand
 
     final flutterRootArg = results['flutter-root'] as String?;
     final force = results['force'] == true;
+    final localEngine = _nonEmpty(results['local-engine'] as String?) ??
+        _nonEmpty(Platform.environment['FLUTTERPATCH_LOCAL_ENGINE']);
+    final localGenSnapshot =
+        _nonEmpty(results['local-gen-snapshot'] as String?) ??
+            _nonEmpty(Platform.environment['FLUTTERPATCH_LOCAL_GEN_SNAPSHOT']);
     final baseUrlRaw = (results['base-url'] as String?)?.trim();
     Uri? baseUrlOverride;
     if (baseUrlRaw != null && baseUrlRaw.isNotEmpty) {
@@ -93,27 +113,38 @@ class FlutterInstallCommand extends ShorebirdCommand
       }
     }
 
-    try {
-      await ensureOhosHotfixEntitled(baseUrlOverride: baseUrlOverride);
-    } on ProcessExit catch (e) {
-      if (isJsonMode) {
-        emitJsonError(
-          code: JsonErrorCode.softwareError,
-          message: 'HarmonyOS hotfix requires enterprise license or above',
-        );
+    // Local overlay is a dev path — skip enterprise entitlement / CDN auth.
+    final usingLocal =
+        localEngine != null && localEngine.isNotEmpty;
+    if (!usingLocal) {
+      try {
+        await ensureOhosHotfixEntitled(baseUrlOverride: baseUrlOverride);
+      } on ProcessExit catch (e) {
+        if (isJsonMode) {
+          emitJsonError(
+            code: JsonErrorCode.softwareError,
+            message: 'HarmonyOS hotfix requires enterprise license or above',
+          );
+        }
+        return e.exitCode;
       }
-      return e.exitCode;
     }
 
     final progress = isJsonMode
         ? null
-        : logger.progress('Installing OHOS Flutter $versionArg');
+        : logger.progress(
+            usingLocal
+                ? 'Installing OHOS Flutter $versionArg (local engine)'
+                : 'Installing OHOS Flutter $versionArg',
+          );
 
     try {
       final result = await ohosFlutter.install(
         versionArg: versionArg,
         flutterRootArg: flutterRootArg,
         force: force,
+        localEnginePath: localEngine,
+        localGenSnapshotPath: localGenSnapshot,
       );
       progress?.complete(
         'Installed OHOS ${result.pin.displayVersion} '
@@ -206,4 +237,9 @@ Revision: ${lightCyan.wrap(revision)}
     );
     return ExitCode.success.code;
   }
+}
+
+String? _nonEmpty(String? value) {
+  final trimmed = value?.trim();
+  return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
 }

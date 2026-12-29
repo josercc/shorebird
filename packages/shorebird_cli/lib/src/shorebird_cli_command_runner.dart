@@ -73,6 +73,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
     addCommand(AccountCommand());
     addCommand(AppsCommand());
     addCommand(CacheCommand());
+    addCommand(CheckHotfixCommand());
     addCommand(CheckOtaCommand());
     addCommand(CreateCommand());
     addCommand(DiffCommand());

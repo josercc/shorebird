@@ -215,15 +215,19 @@ class OhosEngineCatalog {
         '${json['artifact_path'] ?? json['artifactPath'] ?? ''}'.trim();
     final zipSha =
         '${json['zip_sha256'] ?? json['zipSha256'] ?? ''}'.trim().toLowerCase();
-    final flutterVersion = '${json['flutter_version'] ?? json['flutterVersion'] ?? ''}'
-            .trim()
-            .isNotEmpty
-        ? '${json['flutter_version'] ?? json['flutterVersion']}'.trim()
+    final flutterVersionRaw =
+        '${json['flutter_version'] ?? json['flutterVersion'] ?? ''}'.trim();
+    final communityTagRaw =
+        '${json['community_tag'] ?? json['communityTag'] ?? ''}'.trim();
+
+    // Appwrite historically returned `3.41.9 ohos-…` after form-urlencoded
+    // `+`→space corruption. Prefer base pin labels when the remote tag has a
+    // space, else restore the known `N.N.N ohos-` shape.
+    var flutterVersion = flutterVersionRaw.isNotEmpty
+        ? restoreOhosPlusBuildMetadata(flutterVersionRaw)
         : (basePin?.flutterVersion ?? '');
-    final communityTag = '${json['community_tag'] ?? json['communityTag'] ?? ''}'
-            .trim()
-            .isNotEmpty
-        ? '${json['community_tag'] ?? json['communityTag']}'.trim()
+    var communityTag = communityTagRaw.isNotEmpty
+        ? restoreOhosPlusBuildMetadata(communityTagRaw)
         : (basePin?.communityTag ??
             (flutterVersion.endsWith('-hotfix')
                 ? flutterVersion.substring(
@@ -231,6 +235,18 @@ class OhosEngineCatalog {
                     flutterVersion.length - '-hotfix'.length,
                   )
                 : flutterVersion));
+
+    if (basePin != null) {
+      if (_looksFormDecodedOhosLabel(flutterVersionRaw) &&
+          basePin.flutterVersion.isNotEmpty) {
+        flutterVersion = basePin.flutterVersion;
+      }
+      if (_looksFormDecodedOhosLabel(communityTagRaw) &&
+          basePin.communityTag.isNotEmpty) {
+        communityTag = basePin.communityTag;
+      }
+    }
+
     final pinId = '${json['pin_id'] ?? json['pinId'] ?? ''}'.trim().isNotEmpty
         ? '${json['pin_id'] ?? json['pinId']}'.trim()
         : (basePin?.pinId ?? _pinIdOf(flutterVersion));
@@ -263,6 +279,21 @@ class OhosEngineCatalog {
       libflutterSha256: basePin?.libflutterSha256,
       downloadUrl: downloadUrl.isEmpty ? null : downloadUrl,
     );
+  }
+
+  /// `3.41.9 ohos-1.0.4` → `3.41.9+ohos-1.0.4` (form-urlencoded `+` → space).
+  static String restoreOhosPlusBuildMetadata(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty || t.contains('+')) return t;
+    return t.replaceFirstMapped(
+      RegExp(r'^(\d+\.\d+\.\d+)\s+(ohos-.*)'),
+      (m) => '${m[1]}+${m[2]}',
+    );
+  }
+
+  static bool _looksFormDecodedOhosLabel(String raw) {
+    final t = raw.trim();
+    return RegExp(r'^\d+\.\d+\.\d+\s+ohos-').hasMatch(t);
   }
 
   static String _pinIdOf(String label) {

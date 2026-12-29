@@ -144,15 +144,33 @@ class ShorebirdEnv {
   }
 
   /// The Shorebird engine revision.
+  ///
+  /// Prefers `bin/internal/engine.version` inside the active Flutter checkout.
+  /// Falls back to a packaged pin next to `flutter.version` so
+  /// `cache.updateAll` (patch artifact URLs) still works when the Flutter SDK
+  /// has not been cloned yet — common after a local/packaged CLI install.
   String get shorebirdEngineRevision {
-    final file = File(
+    final checkoutFile = File(
       p.join(flutterDirectory.path, 'bin', 'internal', 'engine.version'),
     );
-    try {
-      return file.readAsStringSync().trim();
-    } on FileSystemException {
-      throw CacheCorruptedException('Could not read ${file.path}.');
+    final packagedFile = File(
+      p.join(shorebirdRoot.path, 'bin', 'internal', 'engine.version'),
+    );
+    for (final file in [checkoutFile, packagedFile]) {
+      try {
+        if (!file.existsSync()) continue;
+        return file.readAsStringSync().trim();
+      } on FileSystemException {
+        continue;
+      }
     }
+    throw CacheCorruptedException(
+      'Could not read ${checkoutFile.path}.',
+      remedy:
+          'Your FlutterPatch installation may be corrupted. '
+          "Try running 'flutterpatch doctor' (installs the default Flutter "
+          'SDK) and retrying.',
+    );
   }
 
   /// File that pins the default Shorebird Flutter revision.

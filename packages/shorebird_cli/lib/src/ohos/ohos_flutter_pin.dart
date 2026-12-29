@@ -77,7 +77,11 @@ class OhosFlutterPin {
   /// CPF community SDK tag/branch (e.g. `3.41.9+ohos-1.0.4`).
   final String communityTag;
 
-  /// Engine revision installed into `engine.ohos.version`.
+  /// Hotfix engine revision (stored in
+  /// `bin/cache/artifacts/engine/ohos-arm64-release/.engine_rev`).
+  ///
+  /// Must not be written to CPF `bin/internal/engine.ohos.version` — that file
+  /// drives host Dart SDK downloads from Huawei OBS.
   final String engineRev;
 
   /// Path under the engine CDN (no leading slash).

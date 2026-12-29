@@ -917,6 +917,24 @@ dependencies:
           equals(engineRevision),
         );
       });
+
+      test('falls back to packaged engine.version', () {
+        const engineRevision = 'packaged-engine';
+        File(
+            p.join(
+              shorebirdRoot.path,
+              'bin',
+              'internal',
+              'engine.version',
+            ),
+          )
+          ..createSync(recursive: true)
+          ..writeAsStringSync(engineRevision, flush: true);
+        expect(
+          runWithOverrides(() => shorebirdEnv.shorebirdEngineRevision),
+          equals(engineRevision),
+        );
+      });
     });
 
     group('hostedUrl', () {

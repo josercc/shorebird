@@ -12,11 +12,11 @@ void main() {
       );
     });
 
-    test('registers install and use subcommands', () {
+    test('registers install, use, and global subcommands', () {
       final command = FlutterCommand();
       expect(
         command.subcommands.keys,
-        containsAll(['versions', 'config', 'install', 'use']),
+        containsAll(['versions', 'config', 'install', 'use', 'global', 'sync']),
       );
     });
   });

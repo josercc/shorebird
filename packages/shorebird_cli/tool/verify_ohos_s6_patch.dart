@@ -1,7 +1,7 @@
 /// S6 patch-surface harness (no control-plane): read precheck JSON + OhosArchiveDiffer.
 ///
 /// Usage:
-///   FLUTTERPATCH_OHOS_WORKSPACE=... dart run tool/verify_ohos_s6_patch.dart
+///   VERIFY_DEMO_PROJECT=... dart run tool/verify_ohos_s6_patch.dart
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,18 +10,22 @@ import 'package:shorebird_cli/src/archive_analysis/ohos_archive_differ.dart';
 import 'package:shorebird_cli/src/ohos/ohos_build.dart';
 
 Future<void> main() async {
-  final wsEnv = Platform.environment['FLUTTERPATCH_OHOS_WORKSPACE'];
-  if (wsEnv == null || wsEnv.isEmpty) {
-    stderr.writeln('FAIL: set FLUTTERPATCH_OHOS_WORKSPACE');
+  final demoPath = Platform.environment['VERIFY_DEMO_PROJECT']?.trim();
+  if (demoPath == null || demoPath.isEmpty) {
+    stderr.writeln('FAIL: set VERIFY_DEMO_PROJECT to Flutter-OH project root');
     exit(2);
   }
-  final demo = Directory(p.join(wsEnv, 'demo/hotfix_user_demo'));
+  final demo = Directory(demoPath);
   final cfg = OhosBuildConfig.resolve(projectRoot: demo);
 
   // --- precheck JSON (same file OhosPatcher reads) ---
   final report = cfg.precheckReport;
-  if (!report.existsSync()) {
-    stderr.writeln('FAIL: missing ${report.path}');
+  if (report == null || !report.existsSync()) {
+    stderr.writeln(
+      'FAIL: missing precheck report at '
+      '${cfg.flutterpatchOutDir.path}/precheck_patch_surface.json '
+      '(or ohos.precheck_report)',
+    );
     exit(1);
   }
   final json = jsonDecode(report.readAsStringSync()) as Map<String, dynamic>;
@@ -36,51 +40,32 @@ Future<void> main() async {
   }
 
   // --- archive differ: new .app vs itself → no native/asset ---
-  if (!cfg.outApp.existsSync()) {
-    stderr.writeln('FAIL: outApp missing ${cfg.outApp.path}');
+  final localApp = cfg.outApp;
+  if (localApp == null || !localApp.existsSync()) {
+    stderr.writeln('FAIL: outApp missing under build/ohos/app/');
     exit(1);
   }
   const differ = OhosArchiveDiffer();
-  final selfDiff = await differ.changedFiles(cfg.outApp.path, cfg.outApp.path);
+  final selfDiff = await differ.changedFiles(localApp.path, localApp.path);
   if (differ.containsPotentiallyBreakingNativeDiffs(selfDiff) ||
       differ.containsPotentiallyBreakingAssetDiffs(selfDiff)) {
     stderr.writeln('FAIL: self-diff reported breaking changes');
     exit(1);
   }
-  stdout.writeln('PASS OhosArchiveDiffer self-diff clean');
+  stdout.writeln('PASS self-diff clean on ${localApp.path}');
 
-  // --- vs shell SRC_APP: expect engine (libflutter) as native surface ---
-  final shell = File(
-    p.join(wsEnv, 'output/p5_upload/metapp_hm_p5_hotfix-release-signed.app'),
-  );
-  if (shell.existsSync()) {
-    final cross = await differ.changedFiles(shell.path, cfg.outApp.path);
-    final native = differ.nativeFileSetDiff(cross);
-    final assets = differ.assetsFileSetDiff(cross);
-    final breakingNative = differ.containsPotentiallyBreakingNativeDiffs(cross);
-    final breakingAssets = differ.containsPotentiallyBreakingAssetDiffs(cross);
+  // Optional: compare against a reference .app if provided.
+  final ref = Platform.environment['VERIFY_OHOS_REF_APP']?.trim();
+  if (ref != null && ref.isNotEmpty && File(ref).existsSync()) {
+    final cross = await differ.changedFiles(ref, localApp.path);
     stdout.writeln(
-      'PASS cross-diff vs shell: '
-      'nativeChanged=${native.changedPaths.length} '
-      'nativeAdded=${native.addedPaths.length} '
-      'assetsChanged=${assets.changedPaths.length} '
-      'breakingNative=$breakingNative breakingAssets=$breakingAssets',
+      'INFO cross-diff vs $ref: '
+      'native=${differ.containsPotentiallyBreakingNativeDiffs(cross)} '
+      'asset=${differ.containsPotentiallyBreakingAssetDiffs(cross)}',
     );
-    // Demo injects libflutter.so → native should be non-empty.
-    if (native.isEmpty && assets.isEmpty) {
-      stdout.writeln(
-        'WARN: expected engine/asset surface vs shell; check DEMO_LIBFLUTTER inject',
-      );
-    } else {
-      stdout.writeln('PASS unsupported surface visible to OhosArchiveDiffer');
-    }
-  } else {
-    stdout.writeln('SKIP shell cross-diff (no ${shell.path})');
   }
 
-  // permissions helper
-  final perms = OhosArchiveDiffer.permissionKeysFromApp(cfg.outApp);
-  stdout.writeln('PASS permissions keys=${perms.length}');
-
-  stdout.writeln('S6 E2E patch-surface OK');
+  stdout.writeln('OK');
+  // silence unused import if path only used above
+  assert(p.equals(demo.path, cfg.projectRoot.path));
 }

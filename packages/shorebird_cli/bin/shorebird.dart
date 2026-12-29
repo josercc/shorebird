@@ -19,9 +19,8 @@ import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/network_checker.dart';
-import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
-import 'package:shorebird_cli/src/os/os.dart';
-import 'package:shorebird_cli/src/patch_diff_checker.dart';
+import 'package:shorebird_cli/src/ohos/ohos.dart';
+import 'package:shorebird_cli/src/os/os.dart';import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/pubspec_editor.dart';
@@ -80,7 +79,9 @@ Command: flutterpatch ${args.join(' ')}
           engineConfigRef,
           gitRef,
           gradlewRef,
+          hdcRef,
           httpClientRef,
+          ohosDeviceSignerRef,
           idevicesyslogRef,
           iosDeployRef,
           javaRef,

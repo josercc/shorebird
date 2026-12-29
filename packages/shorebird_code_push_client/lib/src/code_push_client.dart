@@ -1207,6 +1207,26 @@ class CodePushClient {
     );
   }
 
+  /// Bind a platform package name to an existing app.
+  ///
+  /// Maps to `POST /admin/v1/apps/:id/platforms`. Idempotent when the same
+  /// `(platform, package_name)` is already bound on this app.
+  Future<void> createAppPlatform({
+    required String appId,
+    required String platform,
+    required String packageName,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse('$_admin/apps/$appId/platforms'),
+      headers: {'content-type': 'application/json'},
+      body: json.encode({
+        'platform': platform,
+        'package_name': packageName,
+      }),
+    );
+    if (!response.isSuccess) _throw(response);
+  }
+
   Future<Channel> createChannel({
     required String appId,
     required String channel,

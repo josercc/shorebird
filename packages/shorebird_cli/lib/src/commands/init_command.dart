@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/ohos/ohos_build.dart';
 import 'package:shorebird_cli/src/ota/ignore_rules.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/pubspec_editor.dart';
@@ -34,6 +35,21 @@ class InitCommand extends ShorebirdCommand {
         help: 'Initialize the app even if a "shorebird.yaml" already exists.',
         negatable: false,
       )
+      ..addFlag(
+        'ohos',
+        help:
+            'HarmonyOS-only init: skip Android/iOS gradle & flavor detection, '
+            'infer bundleName from ohos/**/app.json5, and bind the ohos '
+            'platform package. Reuses an existing app_id when shorebird.yaml '
+            'already has one.',
+        negatable: false,
+      )
+      ..addOption(
+        'bundle-name',
+        help:
+            'HarmonyOS bundleName override for control-plane binding '
+            '(only with --ohos). Defaults to bundleName in ohos/**/app.json5.',
+      )
       ..addOption(
         'display-name',
         help:
@@ -52,7 +68,8 @@ class InitCommand extends ShorebirdCommand {
   }
 
   @override
-  String get description => 'Initialize FlutterPatch.';
+  String get description =>
+      'Initialize FlutterPatch. Add --ohos for HarmonyOS-only setup.';
 
   @override
   String get name => 'init';
@@ -178,6 +195,19 @@ Please make sure you are running "flutterpatch init" from within your Flutter pr
       organization = organizationMemberships.first.organization;
     }
 
+    final isOhos = results['ohos'] == true;
+    if (isOhos) {
+      return _runOhosInit(
+        projectRoot: projectRoot,
+        baseUrl: baseUrl,
+        organization: organization,
+        force: force,
+        hadExistingYaml: hadExistingYaml,
+        existingIsPlaceholder: _isPlaceholderAppId(existingAppId),
+        existingAppId: existingAppId,
+      );
+    }
+
     Set<String>? androidFlavors;
     Set<String>? iosFlavors;
     Set<String>? macosFlavors;
@@ -299,24 +329,8 @@ Please make sure you are running "flutterpatch init" from within your Flutter pr
       final String appId;
       Map<String, String>? flavors;
       try {
-        final needsConfirmation = !force && shorebirdEnv.canAcceptUserInput;
-        final pubspecName = shorebirdEnv.getPubspecYaml()!.name;
-        var displayName = results['display-name'] as String?;
-        displayName ??= needsConfirmation
-            ? logger.prompt(
-                '${lightGreen.wrap('?')} How should we refer to this app?',
-                defaultValue: pubspecName,
-                hint:
-                    'Pass --display-name=<name> to set the app name without '
-                    'prompting.',
-              )
-            : pubspecName;
-        if (displayName.isEmpty ||
-            displayName.length > CommonArguments.appDisplayNameMaxLength) {
-          logger.err(
-            'App display name must be between 1 and '
-            '${CommonArguments.appDisplayNameMaxLength} characters.',
-          );
+        final displayName = _resolveDisplayName(force: force);
+        if (displayName == null) {
           return ExitCode.usage.code;
         }
         // flutterpatch: ownership=FORK — one control-plane app for the project.
@@ -344,6 +358,130 @@ Please make sure you are running "flutterpatch init" from within your Flutter pr
       );
     }
 
+    return _finishInit(
+      projectRoot: projectRoot,
+      yamlAlreadyCurrent: yamlAlreadyCurrent,
+      createdApp: !yamlAlreadyCurrent,
+    );
+  }
+
+  /// HarmonyOS-only init: no gradle / Apple flavors; bind ohos package.
+  Future<int> _runOhosInit({
+    required Directory projectRoot,
+    required String baseUrl,
+    required Organization organization,
+    required bool force,
+    required bool hadExistingYaml,
+    required bool existingIsPlaceholder,
+    required String existingAppId,
+  }) async {
+    final bundleName = OhosBuildConfig.resolveBundleName(
+      projectRoot: projectRoot,
+      explicit: results['bundle-name'] as String?,
+    );
+    if (bundleName == null || bundleName.isEmpty) {
+      logger.err(
+        'Missing HarmonyOS bundleName.\n'
+        'Set ${lightCyan.wrap('bundleName')} in ohos/**/app.json5, or pass '
+        '${lightCyan.wrap('--bundle-name=com.example.app.hm')} '
+        '(or FLUTTERPATCH_OHOS_BUNDLE).',
+      );
+      return ExitCode.usage.code;
+    }
+
+    final reuseExisting =
+        !force && hadExistingYaml && !existingIsPlaceholder;
+    late final String appId;
+    var createdApp = false;
+
+    if (reuseExisting) {
+      appId = existingAppId;
+      logger.info(
+        'Reusing existing app_id $appId for HarmonyOS '
+        '(same control-plane app as Android/iOS; package names differ).',
+      );
+      try {
+        await codePushClientWrapper.getApp(appId: appId);
+      } on Exception catch (e) {
+        logger.err('Failed to get existing app info: $e');
+        return ExitCode.software.code;
+      }
+    } else {
+      try {
+        final displayName = _resolveDisplayName(force: force);
+        if (displayName == null) {
+          return ExitCode.usage.code;
+        }
+        final app = await codePushClientWrapper.createApp(
+          appName: displayName,
+          organizationId: organization.id,
+        );
+        appId = app.id;
+        createdApp = true;
+      } on Exception catch (error) {
+        logger.err('$error');
+        return ExitCode.software.code;
+      }
+    }
+
+    // Runtime yaml only — toolchain pins live in .flutterpatchrc; bundleName
+    // comes from ohos/**/app.json5 (not written here).
+    _addShorebirdYamlToProject(
+      projectRoot: projectRoot,
+      appId: appId,
+      baseUrl: baseUrl,
+    );
+
+    try {
+      await codePushClientWrapper.createAppPlatform(
+        appId: appId,
+        platform: 'ohos',
+        packageName: bundleName,
+      );
+    } on Exception catch (error) {
+      logger.err('$error');
+      return ExitCode.software.code;
+    }
+
+    return _finishInit(
+      projectRoot: projectRoot,
+      yamlAlreadyCurrent: reuseExisting && !createdApp,
+      createdApp: createdApp,
+      ohosBundleName: bundleName,
+    );
+  }
+
+  /// Returns null when display name validation fails (error already logged).
+  String? _resolveDisplayName({required bool force}) {
+    final needsConfirmation = !force && shorebirdEnv.canAcceptUserInput;
+    final pubspecName = shorebirdEnv.getPubspecYaml()!.name;
+    var displayName = results['display-name'] as String?;
+    displayName ??= needsConfirmation
+        ? logger.prompt(
+            '${lightGreen.wrap('?')} How should we refer to this app?',
+            defaultValue: pubspecName,
+            hint:
+                'Pass --display-name=<name> to set the app name without '
+                'prompting.',
+          )
+        : pubspecName;
+    if (displayName.isEmpty ||
+        displayName.length > CommonArguments.appDisplayNameMaxLength) {
+      logger.err(
+        'App display name must be between 1 and '
+        '${CommonArguments.appDisplayNameMaxLength} characters.',
+      );
+      return null;
+    }
+    return displayName;
+  }
+
+  Future<int> _finishInit({
+    required Directory projectRoot,
+    required bool yamlAlreadyCurrent,
+    required bool createdApp,
+    String? ohosBundleName,
+  }) async {
     final supportedResourcesFile = File(
       p.join(projectRoot.path, flutterPatchSupportedResourcesFileName),
     );
@@ -355,17 +493,37 @@ Please make sure you are running "flutterpatch init" from within your Flutter pr
       pubspecEditor.addShorebirdYamlToPubspecAssets();
     }
 
-    final appLines = yamlAlreadyCurrent
-        ? '✅ Existing "shorebird.yaml" kept (app creation skipped).'
-        : '''
+    final String appLines;
+    if (ohosBundleName != null) {
+      appLines = createdApp
+          ? '''
+✅ A FlutterPatch app has been created.
+✅ A "shorebird.yaml" has been written (app_id + base_url).
+✅ HarmonyOS package "$ohosBundleName" bound on the control plane.'''
+          : '''
+✅ Existing app_id kept (HarmonyOS shares the Android/iOS control-plane app).
+✅ HarmonyOS package "$ohosBundleName" bound on the control plane.''';
+    } else if (yamlAlreadyCurrent) {
+      appLines =
+          '✅ Existing "shorebird.yaml" kept (app creation skipped).';
+    } else {
+      appLines = '''
 ✅ A FlutterPatch app has been created.
 ✅ A "shorebird.yaml" has been created (app_id + base_url).''';
+    }
     final supportedLine = createdSupportedResources
         ? '✅ A ".flutterpatch-supported-resources" whitelist has been created.'
         : '✅ ".flutterpatch-supported-resources" already exists.';
     final pubspecLine = addedShorebirdYamlAsset
         ? '✅ The "pubspec.yaml" has been updated to include "shorebird.yaml" as an asset.'
         : '✅ "shorebird.yaml" is already listed in pubspec assets.';
+
+    final releaseHint = ohosBundleName != null
+        ? 'flutterpatch release --platforms=ohos'
+        : 'flutterpatch release';
+    final patchHint = ohosBundleName != null
+        ? 'flutterpatch patch --platforms=ohos'
+        : 'flutterpatch patch';
 
     logger.info(
       '''
@@ -378,8 +536,8 @@ $pubspecLine
 
 Reference the following commands to get started:
 
-📦 To create a new release use: "${lightCyan.wrap('flutterpatch release')}".
-🚀 To push an update use: "${lightCyan.wrap('flutterpatch patch')}".
+📦 To create a new release use: "${lightCyan.wrap(releaseHint)}".
+🚀 To push an update use: "${lightCyan.wrap(patchHint)}".
 
 Auth (preferred): export ${lightCyan.wrap('FLUTTERPATCH_TOKEN')}=<token>
 Or save a local token for this base_url: ${lightCyan.wrap('flutterpatch account login')}
@@ -392,6 +550,14 @@ Or save a local token for this base_url: ${lightCyan.wrap('flutterpatch account 
     );
 
     return ExitCode.success.code;
+  }
+
+  /// Local demo placeholders are not control-plane app ids.
+  bool _isPlaceholderAppId(String appId) {
+    final id = appId.trim();
+    if (id.isEmpty || id == 'pending') return true;
+    if (id.endsWith('-local')) return true;
+    return false;
   }
 
   Future<bool> _shouldStartGradleDaemon(String projectPath) async {
@@ -416,6 +582,7 @@ Or save a local token for this base_url: ${lightCyan.wrap('flutterpatch account 
     required Directory projectRoot,
     required String baseUrl,
     Map<String, String>? flavors,
+    Map<String, dynamic>? ohos,
   }) {
     if (shorebirdEnv.hasShorebirdYaml) {
       _patchShorebirdYaml(
@@ -423,8 +590,14 @@ Or save a local token for this base_url: ${lightCyan.wrap('flutterpatch account 
         appId: appId,
         baseUrl: baseUrl,
         flavors: flavors,
+        ohos: ohos,
       );
-      return ShorebirdYaml(appId: appId, baseUrl: baseUrl, flavors: flavors);
+      return ShorebirdYaml(
+        appId: appId,
+        baseUrl: baseUrl,
+        flavors: flavors,
+        ohos: ohos,
+      );
     }
 
     const content = '''
@@ -447,6 +620,9 @@ base_url:
 # flutter: .
 # android: ./android
 # ios: ./ios
+
+# HarmonyOS bundleName is read from ohos/**/app.json5 (not configured here).
+# Flutter SDK pins: .flutterpatchrc (flutterpatch flutter use --ohos).
 ''';
 
     final editor = YamlEditor(content)
@@ -454,12 +630,18 @@ base_url:
       ..update(['base_url'], baseUrl);
 
     if (flavors != null) editor.update(['flavors'], flavors);
+    if (ohos != null) editor.update(['ohos'], ohos);
 
     shorebirdEnv
         .getShorebirdYamlFile(cwd: projectRoot)
         .writeAsStringSync(editor.toString());
 
-    return ShorebirdYaml(appId: appId, baseUrl: baseUrl, flavors: flavors);
+    return ShorebirdYaml(
+      appId: appId,
+      baseUrl: baseUrl,
+      flavors: flavors,
+      ohos: ohos,
+    );
   }
 
   /// Update keys on an existing `shorebird.yaml` without replacing the file.
@@ -468,12 +650,21 @@ base_url:
     String? appId,
     String? baseUrl,
     Map<String, String>? flavors,
+    Map<String, dynamic>? ohos,
   }) {
     final file = shorebirdEnv.getShorebirdYamlFile(cwd: projectRoot);
     final editor = YamlEditor(file.readAsStringSync());
     if (appId != null) editor.update(['app_id'], appId);
     if (baseUrl != null) editor.update(['base_url'], baseUrl);
     if (flavors != null) editor.update(['flavors'], flavors);
+    if (ohos != null) {
+      // Merge so we do not wipe workspace / build_script / etc.
+      final merged = <String, dynamic>{
+        ...?shorebirdEnv.getShorebirdYaml()?.ohos,
+        ...ohos,
+      };
+      editor.update(['ohos'], merged);
+    }
     file.writeAsStringSync(editor.toString());
   }
 

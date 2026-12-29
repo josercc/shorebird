@@ -1,4 +1,4 @@
-// cspell:words bundletool devicectl gradlew idevicesyslog xcodebuild
+// cspell:words bundletool devicectl gradlew hdc hilog idevicesyslog xcodebuild
 
 export 'adb.dart';
 export 'aot_tools.dart';
@@ -8,6 +8,7 @@ export 'diff.dart';
 export 'ditto.dart';
 export 'git.dart';
 export 'gradlew.dart';
+export 'hdc.dart';
 export 'idevicesyslog.dart';
 export 'ios_deploy.dart';
 export 'java.dart';

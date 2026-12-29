@@ -154,6 +154,25 @@ environment:
       when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
       // Avoid base_url prompts; most tests focus on app creation / yaml writes.
       when(() => argResults['base-url']).thenReturn('http://127.0.0.1:8080');
+      when(() => argResults['ohos']).thenReturn(false);
+      when(() => argResults['bundle-name']).thenReturn(null);
+      when(
+        () => codePushClientWrapper.createAppPlatform(
+          appId: any(named: 'appId'),
+          platform: any(named: 'platform'),
+          packageName: any(named: 'packageName'),
+        ),
+      ).thenAnswer((_) async {});
+      when(
+        () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+      ).thenAnswer(
+        (_) async => AppMetadata(
+          appId: appId,
+          displayName: appName,
+          createdAt: DateTime.utc(2024),
+          updatedAt: DateTime.utc(2024),
+        ),
+      );
       when(
         () => shorebirdValidator.validatePreconditions(
           checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
@@ -1354,6 +1373,144 @@ flutter:
         ),
         () => doctor.runValidators(any(), applyFixes: true),
       ]);
+    });
+
+    group('with --ohos', () {
+      const bundleName = 'com.example.app.hm';
+
+      setUp(() {
+        when(() => argResults['ohos']).thenReturn(true);
+        when(() => argResults['bundle-name']).thenReturn(bundleName);
+        when(() => argResults['force']).thenReturn(false);
+        when(() => shorebirdYamlFile.readAsStringSync()).thenReturn('''
+app_id: pending
+base_url: http://127.0.0.1:8080
+''');
+        when(() => shorebirdYamlFile.writeAsStringSync(any())).thenReturn(null);
+      });
+
+      test('skips gradle and creates app + binds ohos package', () async {
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, ExitCode.success.code);
+        verifyNever(() => gradlew.isDaemonAvailable(any()));
+        verifyNever(() => gradlew.startDaemon(any()));
+        verifyNever(() => apple.flavors(platform: any(named: 'platform')));
+        verify(
+          () => codePushClientWrapper.createApp(
+            appName: appName,
+            organizationId: organizationId,
+          ),
+        ).called(1);
+        verify(
+          () => codePushClientWrapper.createAppPlatform(
+            appId: appId,
+            platform: 'ohos',
+            packageName: bundleName,
+          ),
+        ).called(1);
+        verify(
+          () => shorebirdYamlFile.writeAsStringSync(
+            any(
+              that: allOf(
+                contains('app_id: $appId'),
+                isNot(contains('bundle_name:')),
+                isNot(contains('arch:')),
+              ),
+            ),
+          ),
+        ).called(greaterThanOrEqualTo(1));
+        verify(
+          () => logger.info(
+            any(
+              that: contains('flutterpatch release --platforms=ohos'),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('fails when bundle-name cannot be resolved', () async {
+        when(() => argResults['bundle-name']).thenReturn(null);
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, ExitCode.usage.code);
+        verify(
+          () => logger.err(
+            any(
+              that: allOf(
+                contains('Missing HarmonyOS bundleName'),
+                contains('app.json5'),
+              ),
+            ),
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.createApp(
+            appName: any(named: 'appName'),
+            organizationId: any(named: 'organizationId'),
+          ),
+        );
+      });
+
+      test('reuses existing app_id and binds ohos without createApp', () async {
+        when(() => shorebirdEnv.hasShorebirdYaml).thenReturn(true);
+        when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
+        when(() => shorebirdYaml.appId).thenReturn(appId);
+        when(() => shorebirdYaml.baseUrl).thenReturn('http://127.0.0.1:8080');
+        when(() => shorebirdYaml.flavors).thenReturn(null);
+        when(() => shorebirdYaml.ohos).thenReturn(null);
+        when(() => shorebirdYamlFile.readAsStringSync()).thenReturn('''
+app_id: $appId
+base_url: http://127.0.0.1:8080
+''');
+
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, ExitCode.success.code);
+        verifyNever(
+          () => codePushClientWrapper.createApp(
+            appName: any(named: 'appName'),
+            organizationId: any(named: 'organizationId'),
+          ),
+        );
+        verify(
+          () => codePushClientWrapper.getApp(appId: appId),
+        ).called(1);
+        verify(
+          () => codePushClientWrapper.createAppPlatform(
+            appId: appId,
+            platform: 'ohos',
+            packageName: bundleName,
+          ),
+        ).called(1);
+        verifyNever(() => gradlew.isDaemonAvailable(any()));
+      });
+
+      test('treats *-local app_id as placeholder and creates a new app', () async {
+        when(() => shorebirdEnv.hasShorebirdYaml).thenReturn(true);
+        when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
+        when(() => shorebirdYaml.appId).thenReturn('ohos-hotfix-counter-local');
+        when(() => shorebirdYaml.baseUrl).thenReturn('http://127.0.0.1:8080');
+        when(() => shorebirdYaml.flavors).thenReturn(null);
+        when(() => shorebirdYaml.ohos).thenReturn(null);
+        when(() => shorebirdYamlFile.readAsStringSync()).thenReturn('''
+app_id: ohos-hotfix-counter-local
+base_url: http://127.0.0.1:8080
+''');
+
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, ExitCode.success.code);
+        verify(
+          () => codePushClientWrapper.createApp(
+            appName: appName,
+            organizationId: organizationId,
+          ),
+        ).called(1);
+        verify(
+          () => codePushClientWrapper.createAppPlatform(
+            appId: appId,
+            platform: 'ohos',
+            packageName: bundleName,
+          ),
+        ).called(1);
+      });
     });
   });
 }

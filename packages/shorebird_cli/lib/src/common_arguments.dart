@@ -46,7 +46,10 @@ An identifier used as an internal version number.
 Each build must have a unique identifier to differentiate it from previous builds.
 It is used to determine whether one build is more recent than another, with higher numbers indicating more recent build.
 On Android it is used as "versionCode".
-On Xcode builds it is used as "CFBundleVersion".''',
+On Xcode builds it is used as "CFBundleVersion".
+On HarmonyOS it is used as "versionCode" (prefer an integer, e.g. 11).
+When omitted for app platforms (android/ios/ohos/…), Flutter uses the build
+number from pubspec.yaml (`version: x.y.z+N`). AAR still defaults to "1.0".''',
     defaultValue: '1.0',
   );
 

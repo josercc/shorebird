@@ -198,6 +198,33 @@ void main() {
         ).called(1);
       });
 
+      test('copies const environment maps before adding overrides', () async {
+        // git.remoteIsReachable passes a const map; mutating it used to throw.
+        await expectLater(
+          runWithOverrides(
+            () => shorebirdProcess.run(
+              'flutter',
+              ['--version'],
+              environment: const {'GIT_TERMINAL_PROMPT': '0'},
+            ),
+          ),
+          completes,
+        );
+
+        verify(
+          () => processWrapper.run(
+            any(),
+            ['--version'],
+            environment: {
+              'GIT_TERMINAL_PROMPT': '0',
+              ...flutterStorageBaseUrlEnv,
+            },
+            workingDirectory: any(named: 'workingDirectory'),
+            runInShell: any(named: 'runInShell'),
+          ),
+        ).called(1);
+      });
+
       test(
         'Makes no changes to environment if useVendedFlutter is false',
         () async {

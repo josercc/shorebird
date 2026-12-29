@@ -18,6 +18,7 @@ import 'package:shorebird_cli/src/extensions/string.dart';
 import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
+import 'package:shorebird_cli/src/ohos/ohos_build.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
@@ -235,6 +236,21 @@ To target the latest release (e.g. the release that was most recently updated) u
         help:
             'OHOS only: re-download the hotfix engine even when the local '
             'rev already matches.',
+      )
+      ..addOption(
+        'local-engine',
+        help:
+            'OHOS only: overlay a local engine build onto the Flutter-OH '
+            'SDK cache before packaging (skips CDN). Accepts out/ab_dyn, '
+            'ohos-arm64-release dir, libflutter.so, or .zip. '
+            'Also: FLUTTERPATCH_LOCAL_ENGINE.',
+      )
+      ..addOption(
+        'local-gen-snapshot',
+        help:
+            'OHOS only: host gen_snapshot matching --local-engine '
+            '(default: <local-engine>/clang_arm64/gen_snapshot). '
+            'Also: FLUTTERPATCH_LOCAL_GEN_SNAPSHOT.',
       );
   }
 
@@ -378,6 +394,20 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
   /// The last built Flutter revision.
   String? lastBuiltFlutterRevision;
 
+  /// Label shown in "Building … with Flutter …" logs.
+  ///
+  /// OHOS builds use the community Flutter-OH SDK, not the Shorebird Flutter
+  /// pin — printing the Shorebird version here misleads.
+  Future<String> _buildFlutterVersionLabel(Patcher patcher) async {
+    if (patcher.releaseType == ReleaseType.ohos) {
+      final root = shorebirdEnv.getShorebirdProjectRoot();
+      if (root != null) {
+        return OhosBuildConfig.resolve(projectRoot: root).flutterVersionLabel;
+      }
+    }
+    return shorebirdFlutter.getVersionAndRevision();
+  }
+
   /// Creates a patch using the provided [patcher].
   @visibleForTesting
   Future<void> createPatch(Patcher patcher) async {
@@ -426,8 +456,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
     } else if (shorebirdEnv.canAcceptUserInput) {
       release = await promptForRelease(releasePlatform);
     } else {
-      final flutterVersionString = await shorebirdFlutter
-          .getVersionAndRevision();
+      final flutterVersionString = await _buildFlutterVersionLabel(patcher);
       logger.warn('''
 The release version to patch was not specified.
 Building with Flutter $flutterVersionString to determine the release version...
@@ -593,8 +622,7 @@ Building with Flutter $flutterVersionString to determine the release version...
 
         // Don't built the patch artifact twice with the same Flutter revision.
         if (lastBuiltFlutterRevision != release.flutterRevision) {
-          final flutterVersionString = await shorebirdFlutter
-              .getVersionAndRevision();
+          final flutterVersionString = await _buildFlutterVersionLabel(patcher);
           logger.info('''
 Building patch with Flutter $flutterVersionString
 ''');

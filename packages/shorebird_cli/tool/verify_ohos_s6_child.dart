@@ -1,5 +1,4 @@
-/// Child probe: resolve must fail when workspace env is empty and yaml points
-/// at a missing path (proves no hardcoded default workspace).
+/// Child probe: resolve must fail without ohos/ + bundleName (project-rooted).
 import 'dart:io';
 
 import 'package:shorebird_cli/src/ohos/ohos_build.dart';
@@ -12,9 +11,11 @@ void main(List<String> args) {
     exit(1);
   } on StateError catch (e) {
     final msg = e.toString();
-    if (msg.contains('ohos workspace') ||
-        msg.contains('FLUTTERPATCH_OHOS_WORKSPACE') ||
-        msg.contains('missing')) {
+    if (msg.contains('ohos/') ||
+        msg.contains('bundleName') ||
+        msg.contains('pubspec.yaml') ||
+        msg.contains('missing') ||
+        msg.contains('Not a Flutter project')) {
       stdout.writeln('PASS_MISSING: $msg');
       exit(0);
     }
