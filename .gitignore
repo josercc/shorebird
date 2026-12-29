@@ -19,3 +19,6 @@ bin/cache/
 
 # FVM Version Cache
 .fvm/
+
+# CLI packaging output (package_cli.sh)
+dist/
