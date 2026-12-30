@@ -119,11 +119,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Hosted runners: download via setup-dart.
+      # Self-hosted: use preinstalled SDK (~/tools/dart-sdk) — setup-dart cache
+      # upload from China is very slow and looks like a hang/failure.
       - name: Setup Dart
+        if: runner.environment == 'github-hosted'
         uses: dart-lang/setup-dart@v1
         with:
           sdk: "3.13.2"
           architecture: ${{ matrix.architecture }}
+
+      - name: Use preinstalled Dart
+        if: runner.environment == 'self-hosted'
+        run: |
+          DART_BIN="${HOME}/tools/dart-sdk/bin"
+          if [[ ! -x "${DART_BIN}/dart" ]]; then
+            echo "Missing preinstalled Dart at ${DART_BIN}/dart" >&2
+            exit 1
+          fi
+          echo "${DART_BIN}" >> "${GITHUB_PATH}"
+          "${DART_BIN}/dart" --version
 
       - name: Package CLI
         env:
