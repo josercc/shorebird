@@ -13,7 +13,7 @@ import 'package:shorebird_cli/src/shorebird_validator.dart';
 
 /// {@template check_ota_command}
 /// `flutterpatch check-ota`
-/// Scan Flutter / Android / iOS trees and compare against a baseline.
+/// Scan Flutter / Android / iOS / OHOS trees and compare against a baseline.
 /// {@endtemplate}
 class CheckOtaCommand extends ShorebirdCommand {
   /// {@macro check_ota_command}
@@ -43,6 +43,13 @@ class CheckOtaCommand extends ShorebirdCommand {
             'iOS project directory (optional). '
             'Overrides shorebird.yaml `ios`. '
             'Default: <flutter>/ios when present.',
+      )
+      ..addOption(
+        'ohos',
+        help:
+            'HarmonyOS project directory (optional). '
+            'Overrides shorebird.yaml `ohos`. '
+            'Default: <flutter>/ohos when present.',
       )
       ..addOption(
         'version',
@@ -102,12 +109,12 @@ class CheckOtaCommand extends ShorebirdCommand {
       )
       ..addOption(
         'platform',
-        allowed: ['android', 'ios'],
+        allowed: ['android', 'ios', 'ohos'],
         help:
             'Scope check to one platform: only scan/compare that platform\'s '
-            'native trees, load matching [android]/[ios] ignore sections, '
-            'and filter the server baseline. '
-            'Without this flag both platforms are checked.',
+            'native trees, load matching [android]/[ios]/[ohos] ignore '
+            'sections, and filter the server baseline. '
+            'Without this flag all platforms are checked.',
       )
       ..addFlag(
         'refresh-baseline',
@@ -138,14 +145,19 @@ class CheckOtaCommand extends ShorebirdCommand {
             (results['flutter'] as String?) ?? (results['app-dir'] as String?),
         androidCli: results['android'] as String?,
         iosCli: results['ios'] as String?,
+        ohosCli: results['ohos'] as String?,
         yaml: yaml,
       );
       final flutterPath = dirs.flutter;
       final platform = results['platform'] as String?;
 
-      // When scoped to one platform, do not scan the opposite project tree.
-      final androidDir = platform == 'ios' ? null : dirs.android;
-      final iosDir = platform == 'android' ? null : dirs.ios;
+      // When scoped to one platform, do not scan the other project trees.
+      final androidDir =
+          (platform == 'ios' || platform == 'ohos') ? null : dirs.android;
+      final iosDir =
+          (platform == 'android' || platform == 'ohos') ? null : dirs.ios;
+      final ohosDir =
+          (platform == 'android' || platform == 'ios') ? null : dirs.ohos;
 
       if (results['list-paths'] == true) {
         final ignore = FlutterPatchIgnore.load(flutterPath, platform: platform);
@@ -153,6 +165,7 @@ class CheckOtaCommand extends ShorebirdCommand {
           flutterDir: flutterPath,
           androidDir: androidDir,
           iosDir: iosDir,
+          ohosDir: ohosDir,
           writeSnapshot: false,
           skipLocalBaseline: true,
           includeDev: results['include-dev'] == true,
@@ -263,6 +276,7 @@ class CheckOtaCommand extends ShorebirdCommand {
         flutterDir: flutterPath,
         androidDir: androidDir,
         iosDir: iosDir,
+        ohosDir: ohosDir,
         outPath: results['out'] as String?,
         baselinePath: results['baseline'] as String?,
         baselineSnapshot: serverSnapshot,

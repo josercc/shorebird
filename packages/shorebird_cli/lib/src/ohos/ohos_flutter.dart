@@ -533,30 +533,49 @@ class OhosFlutter {
     bool force = false,
     String? localEnginePath,
     String? localGenSnapshotPath,
+    Uri? baseUrlOverride,
   }) async {
-    final pin = await resolvePin(versionArg);
-    if (pin == null) {
-      throw Exception(
-        'OHOS version "$versionArg" not found. '
-        'Run `flutterpatch flutter versions list --ohos`.',
-      );
-    }
-
-    final flutterRoot = resolveFlutterRoot(
-      pin: pin,
-      flutterRootArg: flutterRootArg,
-    );
-    await ensureCommunitySdk(pin: pin, flutterRoot: flutterRoot);
     final local = localEnginePath?.trim();
+    // Local overlay skips Appwrite; same path as sync/release engine gate.
     if (local != null && local.isNotEmpty) {
-      await installLocalEngine(
+      final basePin = await resolvePin(versionArg);
+      if (basePin == null) {
+        throw Exception(
+          'OHOS version "$versionArg" not found. '
+          'Run `flutterpatch flutter versions list --ohos`.',
+        );
+      }
+      final flutterRoot = resolveFlutterRoot(
+        pin: basePin,
+        flutterRootArg: flutterRootArg,
+      );
+      await ensureCommunitySdk(pin: basePin, flutterRoot: flutterRoot);
+      final result = await installLocalEngine(
         localEnginePath: local,
         flutterRoot: flutterRoot,
         genSnapshotPath: localGenSnapshotPath,
-        versionLabel: pin.flutterVersion,
+        versionLabel: basePin.flutterVersion,
       );
-    } else {
-      await installEngine(pin: pin, flutterRoot: flutterRoot, force: force);
+      return (
+        pin: result.pin ?? basePin,
+        flutterRoot: result.flutterRoot ?? flutterRoot,
+      );
+    }
+
+    // Prefer Appwrite (control_api tenant → meta_ota_ohos_engine latest),
+    // same as `flutter sync --ohos` / release|patch engine gate.
+    final result = await ensureEngineUpToDate(
+      versionArg: versionArg,
+      flutterRootArg: flutterRootArg,
+      force: force,
+      baseUrlOverride: baseUrlOverride,
+    );
+    final pin = result.pin;
+    final flutterRoot = result.flutterRoot;
+    if (pin == null || flutterRoot == null) {
+      throw Exception(
+        'OHOS install failed to resolve engine pin for "$versionArg".',
+      );
     }
     return (pin: pin, flutterRoot: flutterRoot);
   }
@@ -713,6 +732,7 @@ class OhosFlutter {
     String? localEnginePath,
     String? localGenSnapshotPath,
     Directory? workspace,
+    Uri? baseUrlOverride,
     bool skip = false,
     bool force = false,
   }) async {
@@ -760,20 +780,18 @@ class OhosFlutter {
         '`.flutterpatchrc` ohos.flutter / `flutterpatch flutter use --ohos`.',
       );
     }
+    // Use the locally resolved pin; engine freshness comes from Appwrite /
+    // CDN below. Do not refresh from the GitHub thin-repo (often unreachable
+    // and only produced noisy "ohos pin refresh failed" logs).
     var pin = resolvedPin;
-
-    try {
-      pin = await fetchPin(pin.pinId);
-    } on Exception catch (error) {
-      logger.detail('ohos pin refresh failed, using resolved pin: $error');
-    }
 
     final overrideRev = engineRevOverride?.trim();
     // Prefer Appwrite (tenant_id from control_api → signed URL). Fall back to
     // thin-repo / CDN only when catalog resolve fails non-auth.
     var usedAppwrite = false;
     try {
-      pin = await OhosEngineCatalog().fetchLatestPin(
+      pin = await OhosEngineCatalog(baseUrlOverride: baseUrlOverride)
+          .fetchLatestPin(
         flutterVersion: pin.flutterVersion,
         engineRev: overrideRev,
         basePin: pin,
@@ -1066,11 +1084,67 @@ print(preferred if preferred in common else sorted(common)[0])
     }
   }
 
+  /// Make Flutter Module hosts honor `--build-name` / `--build-number`.
+  ///
+  /// Stock `flutter-hvigor-plugin` only injects `flutter.versionName/Code`
+  /// for Flutter *app* projects. Module `.ohos` builds otherwise keep
+  /// `AppScope/app.json5` defaults (`1.0.0` / `1000000`).
+  void patchModuleVersionInject({
+    required Directory flutterRoot,
+    Directory? projectRoot,
+  }) {
+    final script = _resolveModuleVersionInjectScript();
+    if (script == null) {
+      logger.warn(
+        'patch_module_version_inject.py not found; '
+        'Flutter Module releases may ignore --build-name/--build-number.',
+      );
+      return;
+    }
+    final args = <String>[
+      script.path,
+      flutterRoot.path,
+      if (projectRoot != null) projectRoot.path,
+    ];
+    final result = Process.runSync('python3', args);
+    final out = (result.stdout as String).trim();
+    if (out.isNotEmpty) {
+      for (final line in out.split('\n')) {
+        if (line.startsWith('patched ') ||
+            line.startsWith('already ') ||
+            line.startsWith('WARN:') ||
+            line.startsWith('module_version_inject:')) {
+          logger.info(line);
+        } else {
+          logger.detail(line);
+        }
+      }
+    }
+    if (result.exitCode != 0) {
+      stderr.write(result.stderr);
+      throw Exception(
+        'Failed to patch flutter-hvigor-plugin Module version inject '
+        '(rc=${result.exitCode})',
+      );
+    }
+  }
+
   static File? _resolveAutofillPatchScript() {
     final toolRoot = OhosHotfixPipeline.resolveToolRoot();
     if (toolRoot != null) {
       final file = File(
         p.join(toolRoot.path, 'scripts', 'patch_autofill_host_sdk.py'),
+      );
+      if (file.existsSync()) return file;
+    }
+    return null;
+  }
+
+  static File? _resolveModuleVersionInjectScript() {
+    final toolRoot = OhosHotfixPipeline.resolveToolRoot();
+    if (toolRoot != null) {
+      final file = File(
+        p.join(toolRoot.path, 'scripts', 'patch_module_version_inject.py'),
       );
       if (file.existsSync()) return file;
     }

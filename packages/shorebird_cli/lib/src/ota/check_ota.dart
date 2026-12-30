@@ -20,8 +20,12 @@ const Set<String> otaPatchableCategories = {'flutter_dart', 'flutter_assets'};
 const Set<String> otaBlockingCategories = {
   'android',
   'ios',
+  'ohos',
   'flutter_native',
 };
+
+/// Platforms accepted by OTA snapshot / resource `--platform` flags.
+const Set<String> otaPlatforms = {'android', 'ios', 'ohos'};
 
 class OtaFileEntry {
   OtaFileEntry({
@@ -35,10 +39,10 @@ class OtaFileEntry {
   final String hash;
   final int size;
 
-  /// One of: flutter_dart, flutter_assets, flutter_native, android, ios.
+  /// One of: flutter_dart, flutter_assets, flutter_native, android, ios, ohos.
   final String category;
 
-  /// Whether this entry matters for an Android / iOS scoped check.
+  /// Whether this entry matters for an Android / iOS / OHOS scoped check.
   bool isRelevantForPlatform(String? platform) => isOtaPathRelevantForPlatform(
     category: category,
     path: path,
@@ -65,6 +69,7 @@ class OtaSnapshot {
     required this.flutterDir,
     this.androidDir,
     this.iosDir,
+    this.ohosDir,
     required this.files,
     DateTime? generatedAt,
     this.version = otaSnapshotVersion,
@@ -75,6 +80,7 @@ class OtaSnapshot {
   final String flutterDir;
   final String? androidDir;
   final String? iosDir;
+  final String? ohosDir;
   final List<OtaFileEntry> files;
 
   Map<String, String> get hashByKey => {
@@ -88,6 +94,7 @@ class OtaSnapshot {
       'flutter': flutterDir,
       if (androidDir != null) 'android': androidDir,
       if (iosDir != null) 'ios': iosDir,
+      if (ohosDir != null) 'ohos': ohosDir,
     },
     'summary': _summaryCounts(),
     'files': files.map((f) => f.toJson()).toList(),
@@ -115,6 +122,7 @@ class OtaSnapshot {
       flutterDir: paths['flutter'] as String? ?? '',
       androidDir: paths['android'] as String?,
       iosDir: paths['ios'] as String?,
+      ohosDir: paths['ohos'] as String?,
       files: [
         for (final item in rawFiles)
           if (item is Map)
@@ -316,9 +324,9 @@ void writeResourcesJson(CheckOtaResult result, String path) {
 
 /// Whether a snapshot path/category is relevant for a platform-scoped check.
 ///
-/// When [platform] is null, everything is relevant. When `android` / `ios`,
-/// the opposite platform tree (and unrelated desktop plugin natives) are
-/// excluded so an Android check does not surface Swift/iOS noise.
+/// When [platform] is null, everything is relevant. When `android` / `ios` /
+/// `ohos`, the opposite platform trees (and unrelated desktop plugin natives)
+/// are excluded so an Android check does not surface Swift/iOS/ArkTS noise.
 bool isOtaPathRelevantForPlatform({
   required String category,
   required String path,
@@ -335,6 +343,8 @@ bool isOtaPathRelevantForPlatform({
       return normalized == 'android';
     case 'ios':
       return normalized == 'ios';
+    case 'ohos':
+      return normalized == 'ohos';
     case 'flutter_native':
       return _nativePathMatchesPlatform(path, normalized);
     default:
@@ -352,26 +362,29 @@ bool _nativePathMatchesPlatform(String path, String platform) {
 
   const androidMarkers = {'android'};
   const iosMarkers = {'ios', 'darwin'};
+  const ohosMarkers = {'ohos', 'harmonyos'};
   const otherMarkers = {'macos', 'linux', 'windows', 'web'};
 
   for (final seg in rel.split('/')) {
     if (androidMarkers.contains(seg)) return platform == 'android';
     if (iosMarkers.contains(seg)) return platform == 'ios';
+    if (ohosMarkers.contains(seg)) return platform == 'ohos';
     if (otherMarkers.contains(seg)) return false;
   }
-  // No platform folder marker — treat as shared / relevant to both.
+  // No platform folder marker — treat as shared / relevant to all.
   return true;
 }
 
-/// Scan Flutter / Android / iOS trees into a snapshot; compare with previous if present.
+/// Scan Flutter / Android / iOS / OHOS trees into a snapshot; compare with
+/// previous if present.
 ///
 /// Flutter scan covers the app package **and** its pub dependencies (Dart, assets,
 /// and native sources under each package). Root-package paths stay relative to the
 /// Flutter dir; dependency paths use `package:<name>/<rel>`.
 ///
-/// When [platform] is `android` or `ios`, only that platform's native/project
-/// trees are scanned and compared (opposite-platform baseline entries are
-/// ignored so they do not appear as removals).
+/// When [platform] is `android`, `ios`, or `ohos`, only that platform's
+/// native/project trees are scanned and compared (opposite-platform baseline
+/// entries are ignored so they do not appear as removals).
 ///
 /// Baseline priority:
 /// 1. [baselineSnapshot] (e.g. downloaded from control plane)
@@ -381,6 +394,7 @@ Future<CheckOtaResult> checkOta({
   required String flutterDir,
   String? androidDir,
   String? iosDir,
+  String? ohosDir,
   String? outPath,
   String? baselinePath,
   OtaSnapshot? baselineSnapshot,
@@ -401,12 +415,11 @@ Future<CheckOtaResult> checkOta({
   final normalizedPlatform = platform?.trim().toLowerCase();
   if (normalizedPlatform != null &&
       normalizedPlatform.isNotEmpty &&
-      normalizedPlatform != 'android' &&
-      normalizedPlatform != 'ios') {
+      !otaPlatforms.contains(normalizedPlatform)) {
     throw ArgumentError.value(
       platform,
       'platform',
-      'must be android or ios',
+      'must be android, ios, or ohos',
     );
   }
   final scopedPlatform =
@@ -421,15 +434,24 @@ Future<CheckOtaResult> checkOta({
   var ios = iosDir == null || iosDir.isEmpty
       ? null
       : p.normalize(p.absolute(iosDir));
+  var ohos = ohosDir == null || ohosDir.isEmpty
+      ? null
+      : p.normalize(p.absolute(ohosDir));
   if (scopedPlatform == 'android') {
     ios = null;
+    ohos = null;
   } else if (scopedPlatform == 'ios') {
     android = null;
+    ohos = null;
+  } else if (scopedPlatform == 'ohos') {
+    android = null;
+    ios = null;
   }
 
   _requireDir(flutter, label: 'flutter');
   if (android != null) _requireDir(android, label: 'android');
   if (ios != null) _requireDir(ios, label: 'ios');
+  if (ohos != null) _requireDir(ohos, label: 'ohos');
 
   final pubspec = File(p.join(flutter, 'pubspec.yaml'));
   if (!pubspec.existsSync()) {
@@ -459,6 +481,7 @@ Future<CheckOtaResult> checkOta({
     ),
     if (android != null) ..._scanAndroid(android, ignore: ignoreRules),
     if (ios != null) ..._scanIos(ios, ignore: ignoreRules),
+    if (ohos != null) ..._scanOhos(ohos, ignore: ignoreRules),
   ];
 
   files.sort((a, b) {
@@ -471,6 +494,7 @@ Future<CheckOtaResult> checkOta({
     flutterDir: flutter,
     androidDir: android,
     iosDir: ios,
+    ohosDir: ohos,
     files: files,
   );
 
@@ -734,14 +758,16 @@ const _nativeExt = {
   '.cc',
   '.cpp',
   '.cxx',
+  // HarmonyOS ArkTS plugin / host sources under package `ohos/` trees.
+  '.ets',
 };
 
-/// Native sources in the app package (excludes top-level android/ios — those
-/// are scanned via --android/--ios) and in dependency packages (includes their
-/// android/ios plugin sources).
+/// Native sources in the app package (excludes top-level android/ios/ohos —
+/// those are scanned via --android/--ios/--ohos) and in dependency packages
+/// (includes their android/ios/ohos plugin sources).
 ///
-/// When [platform] is `android` / `ios`, dependency plugin trees for the
-/// opposite platform (and desktop) are skipped.
+/// When [platform] is `android` / `ios` / `ohos`, dependency plugin trees for
+/// the opposite platforms (and desktop) are skipped.
 List<OtaFileEntry> _scanPackagesNative(
   List<ScannablePackage> packages, {
   required FlutterPatchIgnore ignore,
@@ -750,6 +776,7 @@ List<OtaFileEntry> _scanPackagesNative(
   const skipTopRoot = {
     'android',
     'ios',
+    'ohos',
     'macos',
     'linux',
     'windows',
@@ -775,6 +802,9 @@ List<OtaFileEntry> _scanPackagesNative(
     'DerivedData',
     '.gradle',
     '.cxx',
+    '.hvigor',
+    'oh_modules',
+    'node_modules',
   };
 
   // Platform folders to skip entirely under dependency packages.
@@ -782,12 +812,31 @@ List<OtaFileEntry> _scanPackagesNative(
     if (platform == 'android') ...{
       'ios',
       'darwin',
+      'ohos',
+      'harmonyos',
       'macos',
       'linux',
       'windows',
       'web',
     },
-    if (platform == 'ios') ...{'android', 'macos', 'linux', 'windows', 'web'},
+    if (platform == 'ios') ...{
+      'android',
+      'ohos',
+      'harmonyos',
+      'macos',
+      'linux',
+      'windows',
+      'web',
+    },
+    if (platform == 'ohos') ...{
+      'android',
+      'ios',
+      'darwin',
+      'macos',
+      'linux',
+      'windows',
+      'web',
+    },
   };
 
   final out = <OtaFileEntry>[];
@@ -835,8 +884,9 @@ List<OtaFileEntry> _scanPackagesNative(
       }
     }
 
-    // Root app: do not re-scan android/ios (passed separately). Deps: include
-    // plugin android/ios native sources so native plugin changes block OTA.
+    // Root app: do not re-scan android/ios/ohos (passed separately). Deps:
+    // include plugin android/ios/ohos native sources so native plugin changes
+    // block OTA.
     walk(rootDir, skipPlatformTops: pkg.isRoot);
   }
   return out;
@@ -928,6 +978,53 @@ List<OtaFileEntry> _scanIos(
       'build',
       'Flutter',
       '.git',
+    },
+    ignore: ignore,
+  );
+}
+
+List<OtaFileEntry> _scanOhos(
+  String ohosRoot, {
+  required FlutterPatchIgnore ignore,
+}) {
+  const includeExt = {
+    '.ets',
+    '.ts',
+    '.json5',
+    '.c',
+    '.cc',
+    '.cpp',
+    '.cxx',
+    '.h',
+    '.hpp',
+    '.cmake',
+  };
+  const includeNames = {
+    'CMakeLists.txt',
+    'module.json5',
+    'app.json5',
+    'build-profile.json5',
+    'oh-package.json5',
+    'oh-package-lock.json5',
+    'hvigorfile.ts',
+    'hvigorconfig.ts',
+  };
+
+  return _scanTree(
+    root: ohosRoot,
+    category: 'ohos',
+    includeExt: includeExt,
+    includeNames: includeNames,
+    skipDirNames: const {
+      'build',
+      '.hvigor',
+      'oh_modules',
+      'node_modules',
+      '.cxx',
+      '.idea',
+      '.git',
+      'Intermediates',
+      'cxx',
     },
     ignore: ignore,
   );

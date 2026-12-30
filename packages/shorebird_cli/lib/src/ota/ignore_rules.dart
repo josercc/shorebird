@@ -97,8 +97,9 @@ flac
 opus
 ''';
 
-/// Supported platform section headers in ignore files: `[android]` / `[ios]`.
-const Set<String> ignorePlatformSections = {'android', 'ios'};
+/// Supported platform section headers in ignore files:
+/// `[android]` / `[ios]` / `[ohos]`.
+const Set<String> ignorePlatformSections = {'android', 'ios', 'ohos'};
 
 /// Project-level path rules (gitignore subset) for OTA / resource flows.
 ///
@@ -109,8 +110,8 @@ const Set<String> ignorePlatformSections = {'android', 'ios'};
 /// - leading `/` anchors to the path root
 /// - a name without `/` matches that file or directory anywhere
 /// - `!pattern` negates a previous ignore (re-includes)
-/// - `[android]` / `[ios]` section headers: rules below apply only when that
-///   platform is being checked (unscoped rules always apply)
+/// - `[android]` / `[ios]` / `[ohos]` section headers: rules below apply only
+///   when that platform is being checked (unscoped rules always apply)
 ///
 /// Load with [FlutterPatchIgnore.load] (exclude from compare) or
 /// [FlutterPatchIgnore.loadUnsupported] (block hot-update when changed).
@@ -128,7 +129,8 @@ class FlutterPatchIgnore {
   /// Absolute path of the loaded rules file, or null if none existed.
   final String? filePath;
 
-  /// Platform filter used when loading (`android` / `ios`), or null for all.
+  /// Platform filter used when loading (`android` / `ios` / `ohos`), or null
+  /// for all.
   final String? platform;
 
   final List<_IgnoreRule> _rules;
@@ -141,8 +143,8 @@ class FlutterPatchIgnore {
   ///
   /// Matching paths are skipped in snapshot/asset inventory and diffs.
   ///
-  /// When [platform] is `android` or `ios`, only unscoped rules and that
-  /// platform's section are kept. When null, all sections are included.
+  /// When [platform] is `android`, `ios`, or `ohos`, only unscoped rules and
+  /// that platform's section are kept. When null, all sections are included.
   factory FlutterPatchIgnore.load(String projectDir, {String? platform}) {
     return FlutterPatchIgnore._loadFirst(
       projectDir,
@@ -277,7 +279,8 @@ class FlutterPatchIgnore {
     return p;
   }
 
-  /// `[android]` / `[ios]` (case-insensitive). Returns null if not a header.
+  /// `[android]` / `[ios]` / `[ohos]` (case-insensitive). Returns null if not
+  /// a header.
   static String? _parseSectionHeader(String line) {
     if (!line.startsWith('[') || !line.endsWith(']')) return null;
     final name = line.substring(1, line.length - 1).trim().toLowerCase();

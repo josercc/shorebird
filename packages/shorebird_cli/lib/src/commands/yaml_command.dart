@@ -140,6 +140,21 @@ flavors:
     example: '../ios_host',
     values: null,
   ),
+  (
+    name: 'ohos',
+    required: false,
+    type: 'string',
+    description:
+        'HarmonyOS host project directory for `flutterpatch release/patch '
+        '-p ohos` (wired to `<flutter>/ohos` automatically for Flutter '
+        'modules) and for OTA snapshot scans (`upload-snapshot`, '
+        '`check-ota`). Not used by `upload-resources`. Relative paths are '
+        'resolved against the directory containing shorebird.yaml. CLI '
+        '`--ohos` overrides this. No manual `ln -sfn` is required.',
+    defaultValue: '<flutter>/ohos when that directory exists',
+    example: '../ohos',
+    values: null,
+  ),
 ];
 
 /// {@template yaml_command}

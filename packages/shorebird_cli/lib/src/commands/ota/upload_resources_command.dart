@@ -52,7 +52,7 @@ class UploadResourcesCommand extends ShorebirdCommand {
       )
       ..addOption(
         'platform',
-        allowed: ['android', 'ios'],
+        allowed: ['android', 'ios', 'ohos'],
         help: 'Platform tag for the uploaded resource snapshot.',
       );
   }

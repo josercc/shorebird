@@ -50,6 +50,14 @@ void main() {
         missingModulePreviewConfigMessage(platform: ReleasePlatform.ios),
         contains('ios:'),
       );
+      expect(
+        missingModulePreviewConfigMessage(platform: ReleasePlatform.ohos),
+        contains('ohos:'),
+      );
+      expect(
+        missingModulePreviewConfigMessage(platform: ReleasePlatform.ohos),
+        contains('Flutter library'),
+      );
     });
 
     test('requireAndroidPreviewConfig returns null when missing', () {

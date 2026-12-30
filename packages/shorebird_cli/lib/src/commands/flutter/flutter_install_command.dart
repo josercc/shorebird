@@ -145,6 +145,7 @@ class FlutterInstallCommand extends ShorebirdCommand
         force: force,
         localEnginePath: localEngine,
         localGenSnapshotPath: localGenSnapshot,
+        baseUrlOverride: baseUrlOverride,
       );
       progress?.complete(
         'Installed OHOS ${result.pin.displayVersion} '

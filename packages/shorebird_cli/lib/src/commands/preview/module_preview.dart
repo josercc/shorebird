@@ -67,10 +67,99 @@ preview:
 
 Then re-run: flutterpatch preview --platform=ios
 ''',
+    ReleasePlatform.ohos => '''
+HarmonyOS module preview needs the native host project.
+
+The release artifact is only the Flutter library payload. Preview merges it
+into the host HAP from shorebird.yaml `ohos:` (like android/ios modules),
+then device-signs and installs.
+
+Set:
+
+ohos: ../ohos
+
+Optional env overrides:
+  HMS_OHOS_SHELL_HAP   prebuilt host unsigned HAP
+  HMS_OHOS_PRODUCT     hvigor product (default default)
+  HMS_OHOS_BUILD_MODE  hvigor buildMode (default release)
+
+Then re-run: flutterpatch preview --platform=ohos
+''',
     _ => '''
-Module preview is only supported for Android (aar) and iOS (ios-framework).
+Module preview is only supported for Android (aar), iOS (ios-framework),
+and HarmonyOS (ohos).
 ''',
   };
+}
+
+/// Host settings for HarmonyOS module preview (resolved, not from json_serializable).
+class PreviewOhosConfig {
+  /// Creates [PreviewOhosConfig].
+  const PreviewOhosConfig({
+    required this.hostProject,
+    this.shellHap,
+    this.assembleTask = 'assembleHap',
+    this.product = 'default',
+    this.buildMode = 'release',
+  });
+
+  /// Path to the native HarmonyOS host (`shorebird.yaml` → `ohos:`).
+  final String hostProject;
+
+  /// Optional prebuilt host unsigned HAP. When null, preview looks under
+  /// `entry/build/**/entry-*-unsigned.hap` or runs [assembleTask].
+  final String? shellHap;
+
+  /// Hvigor task used to build a host HAP when [shellHap] is missing.
+  final String assembleTask;
+
+  /// Hvigor `-p product=` value.
+  final String product;
+
+  /// Hvigor `-p buildMode=` value.
+  final String buildMode;
+}
+
+/// Returns a validated [PreviewOhosConfig], or logs an error and returns null.
+PreviewOhosConfig? requireOhosPreviewConfig({
+  required ShorebirdYaml? yaml,
+  required Logger logger,
+  Map<String, String>? environment,
+}) {
+  final env = environment ?? Platform.environment;
+  final hostProject = _nonEmpty(yaml?.ohos);
+  if (hostProject == null) {
+    logger.err(
+      missingModulePreviewConfigMessage(platform: ReleasePlatform.ohos),
+    );
+    return null;
+  }
+  return PreviewOhosConfig(
+    hostProject: hostProject,
+    shellHap: _nonEmpty(env['HMS_OHOS_SHELL_HAP']),
+    assembleTask: _nonEmpty(env['HMS_OHOS_ASSEMBLE_TASK']) ?? 'assembleHap',
+    product: _nonEmpty(env['HMS_OHOS_PRODUCT']) ?? 'default',
+    buildMode: _nonEmpty(env['HMS_OHOS_BUILD_MODE']) ?? 'release',
+  );
+}
+
+/// Newest `entry-*-unsigned.hap` under the host `entry/build` tree.
+File? findNewestHostUnsignedHap(Directory hostProject) {
+  final buildRoot = Directory(p.join(hostProject.path, 'entry', 'build'));
+  if (!buildRoot.existsSync()) return null;
+  final haps = buildRoot
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) {
+        final name = p.basename(f.path);
+        return name.startsWith('entry-') && name.endsWith('-unsigned.hap');
+      })
+      .toList();
+  if (haps.isEmpty) return null;
+  haps.sort(
+    (a, b) => b.statSync().modified.compareTo(a.statSync().modified),
+  );
+  return haps.first;
 }
 
 /// Reads `applicationId` (or `namespace`) from a native Android host project.

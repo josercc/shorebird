@@ -179,8 +179,11 @@ This is only applicable when previewing HarmonyOS releases.''',
     }
 
     // Flutter modules upload aar / xcframework artifacts with canSideload
-    // false, so they never appear in sideloadable releases. Use all releases
-    // for module preview; keep the sideloadable filter for standalone apps.
+    // false, so they never appear in sideloadable releases. HarmonyOS module
+    // releases still upload a sideloadable `.app` (same as standalone), but
+    // keep the all-releases path so aar/ios-framework remain previewable.
+    // Use all releases for module preview; keep the sideloadable filter for
+    // standalone apps.
     final isModule = shorebirdEnv.isFlutterModule;
     final (allReleases, sideloadableReleases) = await (
       codePushClientWrapper.getReleases(appId: appId),
@@ -308,9 +311,18 @@ This is only applicable when previewing HarmonyOS releases.''',
           track: track,
           shorebirdYaml: shorebirdYaml,
         ),
+        // OHOS module: release artifact is the Flutter library payload only.
+        // Merge into shorebird.yaml `ohos:` host HAP, then device-sign/install.
+        ReleasePlatform.ohos => installAndLaunchOhosModule(
+          appId: appId,
+          release: release,
+          deviceId: deviceId,
+          track: track,
+          shorebirdYaml: shorebirdYaml,
+        ),
         _ => () {
           logger.err(
-            '''Module preview only supports Android (aar) and iOS (ios-framework).''',
+            '''Module preview only supports Android (aar), iOS (ios-framework), and HarmonyOS (ohos).''',
           );
           return ExitCode.usage.code;
         }(),
@@ -1333,6 +1345,393 @@ This is only applicable when previewing HarmonyOS releases.''',
     return process.exitCode;
   }
 
+  /// Module preview: download the release Flutter library payload, merge it
+  /// into the native host HAP from `shorebird.yaml` → `ohos:`, device-sign,
+  /// install, and stream hilog.
+  Future<int> installAndLaunchOhosModule({
+    required String appId,
+    required Release release,
+    required DeploymentTrack track,
+    required ShorebirdYaml? shorebirdYaml,
+    String? deviceId,
+  }) async {
+    const platform = ReleasePlatform.ohos;
+    final configRoot =
+        shorebirdEnv.getShorebirdProjectRoot() ?? Directory.current;
+    final previewConfig = requireOhosPreviewConfig(
+      yaml: shorebirdYaml,
+      logger: logger,
+    );
+    if (previewConfig == null) {
+      return ExitCode.usage.code;
+    }
+
+    final hostProject = Directory(
+      resolvePreviewPath(
+        path: previewConfig.hostProject,
+        configRoot: configRoot,
+      ),
+    );
+    if (!hostProject.existsSync()) {
+      logger.err('Host project not found: ${hostProject.path}');
+      return ExitCode.config.code;
+    }
+
+    late final ReleaseArtifact releaseAppArtifact;
+    try {
+      releaseAppArtifact = await codePushClientWrapper.getReleaseArtifact(
+        appId: appId,
+        releaseId: release.id,
+        arch: 'app',
+        platform: platform,
+      );
+    } on Exception catch (e, s) {
+      logger
+        ..err('Error getting release artifact: $e')
+        ..detail('Stack trace: $s');
+      return ExitCode.software.code;
+    }
+
+    late final File appFile;
+    try {
+      appFile = File(
+        getArtifactPath(
+          appId: appId,
+          release: release,
+          artifact: releaseAppArtifact,
+          platform: platform,
+          fileExtension: 'app',
+        ),
+      );
+      if (!appFile.existsSync()) {
+        appFile.createSync(recursive: true);
+        await artifactManager.downloadWithProgressUpdates(
+          Uri.parse(releaseAppArtifact.url),
+          message: 'Downloading Flutter library (.app)',
+          outputPath: appFile.path,
+        );
+      }
+    } on Exception catch (error) {
+      logger.err('$error');
+      return ExitCode.software.code;
+    }
+
+    if (track.channel != DeploymentTrack.stable.channel) {
+      logger.warn(
+        'HarmonyOS module preview installs a re-signed host HAP; '
+        'cannot rewrite channel="${track.channel}" inside the Flutter library. '
+        'Using the channel baked into the release artifact.',
+      );
+    } else {
+      logger.info('Using ${track.channel} track (from release artifact)');
+    }
+
+    final workDir = await Directory.systemTemp.createTemp(
+      'flutterpatch_ohos_module_preview_',
+    );
+    late final File libraryHap;
+    late final File hostShellHap;
+    late final File mergedHap;
+    try {
+      final extractProgress = logger.progress(
+        'Extracting Flutter library from release .app',
+      );
+      try {
+        libraryHap = await _extractEntryHapFromApp(
+          appFile: appFile,
+          workDir: workDir,
+        );
+        extractProgress.complete(libraryHap.path);
+      } on Exception catch (error) {
+        extractProgress.fail('$error');
+        return ExitCode.software.code;
+      }
+
+      final shellProgress = logger.progress('Resolving host shell HAP');
+      try {
+        hostShellHap = await _resolveOhosHostShellHap(
+          hostProject: hostProject,
+          config: previewConfig,
+          configRoot: configRoot,
+        );
+        shellProgress.complete(hostShellHap.path);
+      } on Exception catch (error) {
+        shellProgress.fail('$error');
+        return ExitCode.software.code;
+      }
+
+      mergedHap = File(
+        p.join(
+          workDir.path,
+          'entry-host-with-release-flutter-unsigned.hap',
+        ),
+      );
+      final mergeProgress = logger.progress(
+        'Merging Flutter library into host HAP',
+      );
+      try {
+        await _mergeFlutterLibraryIntoHostHap(
+          hostHap: hostShellHap,
+          libraryHap: libraryHap,
+          outputHap: mergedHap,
+        );
+        mergeProgress.complete(mergedHap.path);
+      } on Exception catch (error) {
+        mergeProgress.fail('$error');
+        return ExitCode.software.code;
+      }
+    } on Exception catch (error) {
+      logger.err('$error');
+      return ExitCode.software.code;
+    }
+
+    late final OhosAppPackageInfo packageInfo;
+    try {
+      // Raw HAP has module.json (not pack.info like `.app`).
+      packageInfo = _readPackageInfoFromHap(mergedHap);
+    } on Exception catch (error) {
+      logger.err('$error');
+      return ExitCode.software.code;
+    }
+
+    logger.info(
+      'This will reinstall ${packageInfo.bundleName} on the device '
+      '(host=${hostProject.path}).',
+    );
+
+    final skipDeviceResign = results['skip-device-resign'] == true;
+    late final List<File> packagesToInstall;
+    if (!skipDeviceResign) {
+      final resignProgress = logger.progress(
+        'Re-signing host HAP with device Profile',
+      );
+      try {
+        packagesToInstall = await ohosDeviceSigner.resignForDeviceInstall(
+          mergedHap,
+        );
+        resignProgress.complete();
+      } on Exception catch (error) {
+        resignProgress.fail('$error');
+        return ExitCode.software.code;
+      }
+    } else {
+      logger.info('Skipping device Profile re-sign (--skip-device-resign)');
+      packagesToInstall = [mergedHap];
+    }
+
+    final uninstallProgress = logger.progress(
+      'Uninstalling existing ${packageInfo.bundleName}',
+    );
+    try {
+      await hdc.uninstallApp(
+        bundleName: packageInfo.bundleName,
+        deviceId: deviceId,
+      );
+      uninstallProgress.complete();
+    } on Exception catch (error) {
+      uninstallProgress.fail('$error');
+      return ExitCode.software.code;
+    }
+
+    final installProgress = logger.progress('Installing package');
+    try {
+      for (final pkg in packagesToInstall) {
+        await hdc.installApp(packagePath: pkg.path, deviceId: deviceId);
+      }
+      installProgress.complete();
+    } on Exception catch (error) {
+      installProgress.fail('$error');
+      return ExitCode.software.code;
+    }
+
+    final startProgress = logger.progress('Starting app');
+    try {
+      await hdc.forceStop(
+        bundleName: packageInfo.bundleName,
+        deviceId: deviceId,
+      );
+      await hdc.startApp(
+        bundleName: packageInfo.bundleName,
+        ability: packageInfo.mainAbility,
+        deviceId: deviceId,
+      );
+      startProgress.complete();
+    } on Exception catch (error) {
+      startProgress.fail('$error');
+      return ExitCode.software.code;
+    }
+
+    try {
+      workDir.deleteSync(recursive: true);
+    } on Object {
+      // ignore cleanup failures
+    }
+
+    final hilogProcess = await hdc.hilog(deviceId: deviceId);
+    const decoder = Utf8Decoder(allowMalformed: true);
+    hilogProcess.stdout.listen((event) {
+      logger.info(decoder.convert(event));
+    });
+    hilogProcess.stderr.listen((event) {
+      logger.err(decoder.convert(event));
+    });
+    return hilogProcess.exitCode;
+  }
+
+  Future<File> _extractEntryHapFromApp({
+    required File appFile,
+    required Directory workDir,
+  }) async {
+    final archive = ZipDecoder().decodeBytes(appFile.readAsBytesSync());
+    ArchiveFile? entry;
+    for (final f in archive.files) {
+      if (!f.isFile) continue;
+      final name = f.name.toLowerCase();
+      if (name.endsWith('.hap')) {
+        entry = f;
+        if (p.basename(f.name).startsWith('entry')) break;
+      }
+    }
+    if (entry == null) {
+      throw Exception('No .hap found inside ${appFile.path}');
+    }
+    final out = File(p.join(workDir.path, p.basename(entry.name)));
+    out.writeAsBytesSync(entry.content as List<int>);
+    return out;
+  }
+
+  Future<File> _resolveOhosHostShellHap({
+    required Directory hostProject,
+    required PreviewOhosConfig config,
+    required Directory configRoot,
+  }) async {
+    if (config.shellHap != null) {
+      final shell = File(
+        resolvePreviewPath(path: config.shellHap!, configRoot: configRoot),
+      );
+      if (!shell.existsSync()) {
+        throw Exception('HMS_OHOS_SHELL_HAP not found: ${shell.path}');
+      }
+      return shell;
+    }
+
+    final existing = findNewestHostUnsignedHap(hostProject);
+    if (existing != null) {
+      logger.detail('Using existing host unsigned HAP: ${existing.path}');
+      return existing;
+    }
+
+    final hvigorwName = platform.isWindows ? 'hvigorw.bat' : 'hvigorw';
+    final hvigorw = File(p.join(hostProject.path, hvigorwName));
+    final hvigorwJs = File(p.join(hostProject.path, 'hvigorw.js'));
+    if (!hvigorw.existsSync() || !hvigorwJs.existsSync()) {
+      throw Exception(
+        'No host unsigned HAP under ${hostProject.path}/entry/build, and '
+        'host hvigor wrapper is incomplete '
+        '(need $hvigorwName + hvigorw.js).\n\n'
+        'Module preview downloads only the Flutter library; the installable '
+        'app must come from shorebird.yaml `ohos:` (棉宇宙宿主).\n\n'
+        'Fix either:\n'
+        '  1) Build the host once, e.g. in ohos/: assembleHap → '
+        'entry/**/entry-*-unsigned.hap\n'
+        '  2) Or: export HMS_OHOS_SHELL_HAP=/path/to/entry-*-unsigned.hap',
+      );
+    }
+    if (!platform.isWindows) {
+      await process.run('chmod', ['+x', hvigorw.path]);
+    }
+
+    logger.info(
+      'Building host HAP '
+      '(${config.assembleTask}, product=${config.product}, '
+      'buildMode=${config.buildMode})…',
+    );
+    final exitCode = await process.stream(
+      hvigorw.path,
+      [
+        config.assembleTask,
+        '-p',
+        'product=${config.product}',
+        '-p',
+        'buildMode=${config.buildMode}',
+        '--mode',
+        'module',
+      ],
+      runInShell: false,
+      workingDirectory: hostProject.path,
+    );
+    if (exitCode != ExitCode.success.code) {
+      throw Exception(
+        'hvigorw ${config.assembleTask} failed ($exitCode) in '
+        '${hostProject.path}.\n'
+        'Build/fix the 棉宇宙 host, then re-run preview, or set '
+        'HMS_OHOS_SHELL_HAP to an entry-*-unsigned.hap.',
+      );
+    }
+
+    final built = findNewestHostUnsignedHap(hostProject);
+    if (built == null) {
+      throw Exception(
+        'hvigorw finished but no entry-*-unsigned.hap under '
+        '${hostProject.path}/entry/build',
+      );
+    }
+    return built;
+  }
+
+  Future<void> _mergeFlutterLibraryIntoHostHap({
+    required File hostHap,
+    required File libraryHap,
+    required File outputHap,
+  }) async {
+    // Prefer flutter_patch_ohos hap_repack alignment rules via inline Python.
+    final script = File(
+      p.join(
+        outputHap.parent.path,
+        'merge_flutter_into_host_hap.py',
+      ),
+    );
+    script.writeAsStringSync(_ohosModuleMergeHapScript);
+    final result = await process.run(
+      'python3',
+      [script.path, hostHap.path, libraryHap.path, outputHap.path],
+    );
+    final combined = '${result.stdout}\n${result.stderr}'.trim();
+    if (result.exitCode != 0 || !outputHap.existsSync()) {
+      throw Exception(
+        'Failed to merge Flutter library into host HAP '
+        '(exit ${result.exitCode}):\n$combined',
+      );
+    }
+    if (combined.isNotEmpty) {
+      logger.detail(combined);
+    }
+  }
+
+  OhosAppPackageInfo _readPackageInfoFromHap(File hap) {
+    final archive = ZipDecoder().decodeBytes(hap.readAsBytesSync());
+    for (final f in archive.files) {
+      if (!f.isFile) continue;
+      if (f.name == 'module.json' || f.name.endsWith('/module.json')) {
+        final json =
+            jsonDecode(utf8.decode(f.content as List<int>))
+                as Map<String, dynamic>;
+        final app = json['app'] as Map<String, dynamic>? ?? const {};
+        final module = json['module'] as Map<String, dynamic>? ?? const {};
+        final bundleName = app['bundleName']?.toString();
+        final mainAbility = module['mainElement']?.toString() ?? 'EntryAbility';
+        if (bundleName == null || bundleName.isEmpty) {
+          throw Exception('bundleName missing in ${hap.path} module.json');
+        }
+        return OhosAppPackageInfo(
+          bundleName: bundleName,
+          mainAbility: mainAbility,
+        );
+      }
+    }
+    throw Exception('module.json not found in ${hap.path}');
+  }
+
   /// Downloads the HarmonyOS `.app`, installs it with `hdc`, and streams hilog.
   ///
   /// The uploaded `.app` is installed as-is (already signed). Rewriting
@@ -1939,6 +2338,82 @@ Skipping the ios-deploy fallback because it does not support iOS 17 or later.'''
     proc.stderr.listen((log) => logger.err(decoder.convert(log)));
     return proc.exitCode;
   }
+
+  /// Merges Flutter library entries from a release HAP into a host HAP.
+  ///
+  /// Keeps host native shell (icons, ArkTS, plugins) and replaces:
+  /// - `libs/arm64-v8a/libapp.so` / `libflutter.so`
+  /// - `resources/rawfile/flutter_assets/**`
+  ///
+  /// Output uses ZIP_STORED + 4096 data alignment (same rules as
+  /// flutter_patch_ohos `hap_repack.py`).
+  static const _ohosModuleMergeHapScript = r'''
+import sys
+import zipfile
+from pathlib import Path
+
+ALIGN = 4096
+LIB_PREFIXES = (
+    "libs/arm64-v8a/libapp.so",
+    "libs/arm64-v8a/libflutter.so",
+)
+ASSET_PREFIX = "resources/rawfile/flutter_assets/"
+
+def is_flutter_library(name: str) -> bool:
+    return name in LIB_PREFIXES or name.startswith(ASSET_PREFIX)
+
+def repack(host: Path, library: Path, dst: Path) -> None:
+    with zipfile.ZipFile(host) as zhost, zipfile.ZipFile(library) as zlib:
+        host_infos = [i for i in zhost.infolist() if not i.is_dir()]
+        lib_names = {i.filename for i in zlib.infolist() if not i.is_dir()}
+        out = zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED, allowZip64=True)
+        offset = 0
+        written = set()
+        replaced = 0
+        for info in host_infos:
+            name = info.filename
+            if is_flutter_library(name) and name in lib_names:
+                data = zlib.read(name)
+                replaced += 1
+            else:
+                data = zhost.read(name)
+            zinfo = zipfile.ZipInfo(name, date_time=info.date_time)
+            zinfo.compress_type = zipfile.ZIP_STORED
+            zinfo.external_attr = info.external_attr
+            zinfo.create_system = info.create_system
+            header_len = 30 + len(name.encode("utf-8"))
+            extra_len = (ALIGN - (offset + header_len) % ALIGN) % ALIGN
+            zinfo.extra = b"\x00" * extra_len
+            out.writestr(zinfo, data)
+            offset += header_len + extra_len + len(data)
+            written.add(name)
+        # Add library-only flutter_assets that the host shell may lack.
+        added = 0
+        for info in zlib.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            if name in written or not is_flutter_library(name):
+                continue
+            data = zlib.read(name)
+            zinfo = zipfile.ZipInfo(name, date_time=info.date_time)
+            zinfo.compress_type = zipfile.ZIP_STORED
+            zinfo.external_attr = info.external_attr
+            zinfo.create_system = info.create_system
+            header_len = 30 + len(name.encode("utf-8"))
+            extra_len = (ALIGN - (offset + header_len) % ALIGN) % ALIGN
+            zinfo.extra = b"\x00" * extra_len
+            out.writestr(zinfo, data)
+            offset += header_len + extra_len + len(data)
+            added += 1
+        out.close()
+    print(f"merged host={host} library={library} replaced={replaced} added={added} -> {dst}")
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: merge_flutter_into_host_hap.py HOST.hap LIBRARY.hap OUT.hap")
+    repack(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+''';
 }
 
 /// Extension on [Release] that exposes the active platforms (e.g. platforms

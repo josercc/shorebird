@@ -1045,6 +1045,7 @@ ${summary.join('\n')}
           flutterDir: dirs.flutter,
           androidDir: dirs.android,
           iosDir: dirs.ios,
+          ohosDir: dirs.ohos,
           releaseVersion: releaseVersion,
           client: client,
           appId: appId,

@@ -38,6 +38,12 @@ class UploadSnapshotCommand extends ShorebirdCommand {
             'Default: <flutter>/ios when present.',
       )
       ..addOption(
+        'ohos',
+        help:
+            'HarmonyOS project directory. Overrides shorebird.yaml `ohos`. '
+            'Default: <flutter>/ohos when present.',
+      )
+      ..addOption(
         'app-id',
         help: 'App id (default: shorebird.yaml app_id).',
       )
@@ -64,7 +70,7 @@ class UploadSnapshotCommand extends ShorebirdCommand {
       )
       ..addOption(
         'platform',
-        allowed: ['android', 'ios'],
+        allowed: ['android', 'ios', 'ohos'],
         help: 'Platform tag for the uploaded OTA snapshot.',
       );
   }
@@ -92,6 +98,7 @@ class UploadSnapshotCommand extends ShorebirdCommand {
           (results['flutter'] as String?) ?? (results['app-dir'] as String?),
       androidCli: results['android'] as String?,
       iosCli: results['ios'] as String?,
+      ohosCli: results['ohos'] as String?,
       yaml: yaml,
     );
 
@@ -133,6 +140,7 @@ class UploadSnapshotCommand extends ShorebirdCommand {
           flutterDir: dirs.flutter,
           androidDir: dirs.android,
           iosDir: dirs.ios,
+          ohosDir: dirs.ohos,
           releaseVersion: version,
           client: codePushClientWrapper.codePushClient,
           appId: appId,

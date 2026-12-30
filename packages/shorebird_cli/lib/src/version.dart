@@ -1,2 +1,2 @@
 // Generated code. Do not modify.
-const packageVersion = '1.22.0';
+const packageVersion = '1.22.2';

@@ -51,6 +51,10 @@ GeneratedPluginRegistrant.java
 [ios]
 frameworks/
 Pods/
+
+[ohos]
+oh_modules/
+local.properties
 ''';
       final android = FlutterPatchIgnore.parse(contents, platform: 'android');
       expect(android.platform, 'android');
@@ -59,6 +63,7 @@ Pods/
       expect(android.isIgnored('GeneratedPluginRegistrant.java'), isTrue);
       expect(android.isIgnored('frameworks/Foo.framework/Foo'), isFalse);
       expect(android.isIgnored('Pods/Headers/x.h'), isFalse);
+      expect(android.isIgnored('oh_modules/x'), isFalse);
 
       final ios = FlutterPatchIgnore.parse(contents, platform: 'ios');
       expect(ios.platform, 'ios');
@@ -67,11 +72,21 @@ Pods/
       expect(ios.isIgnored('Pods/Headers/x.h'), isTrue);
       expect(ios.isIgnored('android/key.properties'), isFalse);
       expect(ios.isIgnored('GeneratedPluginRegistrant.java'), isFalse);
+      expect(ios.isIgnored('oh_modules/x'), isFalse);
+
+      final ohos = FlutterPatchIgnore.parse(contents, platform: 'ohos');
+      expect(ohos.platform, 'ohos');
+      expect(ohos.isIgnored('unityLibrary/x.so'), isTrue);
+      expect(ohos.isIgnored('oh_modules/x'), isTrue);
+      expect(ohos.isIgnored('local.properties'), isTrue);
+      expect(ohos.isIgnored('android/key.properties'), isFalse);
+      expect(ohos.isIgnored('frameworks/Foo.framework/Foo'), isFalse);
 
       // No platform → all sections apply.
       final all = FlutterPatchIgnore.parse(contents);
       expect(all.isIgnored('android/key.properties'), isTrue);
       expect(all.isIgnored('frameworks/Foo.framework/Foo'), isTrue);
+      expect(all.isIgnored('oh_modules/x'), isTrue);
     });
 
     test('supports negation', () {

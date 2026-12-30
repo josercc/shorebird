@@ -20,7 +20,7 @@ void printIgnoreNotice(FlutterPatchIgnore ignore) {
       'use $flutterPatchSupportedResourcesFileName for hot-updatable '
       'extensions — unsupported suffixes are auto-ignored; '
       'use $flutterPatchUnsupportedResourcesFileName for path-level blocks; '
-      '[android]/[ios] sections for platform-specific rules)',
+      '[android]/[ios]/[ohos] sections for platform-specific rules)',
     );
   }
 }

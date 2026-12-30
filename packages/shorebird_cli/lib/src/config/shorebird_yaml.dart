@@ -140,11 +140,13 @@ class ShorebirdYaml {
   /// `preview.ios.host_project` is omitted.
   final String? ios;
 
-  /// HarmonyOS project directory (contains `AppScope` / `entry` / etc).
+  /// HarmonyOS host project directory (contains `AppScope` / `entry` / etc).
   ///
-  /// Same semantics as [android] / [ios]: relative paths are resolved
-  /// against the directory that contains `shorebird.yaml`. When omitted,
-  /// `<flutter>/ohos` is used if it exists.
+  /// Used by `flutterpatch release/patch -p ohos` (CLI wires this path to
+  /// `<flutter>/ohos` for Flutter modules so `flutter build app` uses the
+  /// real host) and by OTA snapshot scans (`upload-snapshot`, `check-ota`).
+  /// Relative paths are resolved against the directory that contains
+  /// `shorebird.yaml`. When omitted, `<flutter>/ohos` is used if it exists.
   ///
   /// Example (sibling of the Flutter app):
   /// ```yaml
@@ -170,6 +172,9 @@ class ShorebirdYaml {
   /// for the host project path and infers remaining settings (for example
   /// `application_id` from the host Gradle files). Use this block only when
   /// you need to override artifact locations, scheme, assemble task, etc.
+  ///
+  /// HarmonyOS module preview uses top-level [ohos] as the host project path
+  /// (Flutter library from the release is merged into that host HAP).
   final PreviewConfig? preview;
 }
 

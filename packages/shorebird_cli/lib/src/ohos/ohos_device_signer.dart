@@ -119,9 +119,14 @@ class OhosDeviceSigner {
       final candidate = p.join(workspace, 'scripts', 'sign_device_hap.sh');
       if (File(candidate).existsSync()) return candidate;
     }
-    const fallback =
-        '/Volumes/KingSSD/flutter_patch_ohos/scripts/sign_device_hap.sh';
-    if (File(fallback).existsSync()) return fallback;
+    final home = env['HOME'] ?? '';
+    for (final fallback in [
+      p.join(home, 'Documents', 'GitHub', 'flutter_patch_ohos', 'scripts',
+          'sign_device_hap.sh'),
+      '/Volumes/KingSSD/flutter_patch_ohos/scripts/sign_device_hap.sh',
+    ]) {
+      if (File(fallback).existsSync()) return fallback;
+    }
     return null;
   }
 
@@ -134,12 +139,23 @@ class OhosDeviceSigner {
       'flutterpatch_ohos_sign_script_',
     );
     try {
+      // Inject resolved materials so scripts with stale hardcoded defaults
+      // (e.g. /Volumes/FlutterHOS/.../appCertChain.cer) still work.
+      final materials = _resolveMaterials();
       final result = await process.run(
         'bash',
         [script, input.path, output.path],
         environment: {
           ...platform.environment,
           'HMS_SIGN_WORKDIR': workDir.path,
+          'HMS_DEVICE_PROFILE': materials.profile,
+          'HMS_RELEASE_KEYSTORE': materials.keystore,
+          'HMS_APP_CERT_CHAIN': materials.certChain,
+          'HMS_RELEASE_KEY_ALIAS': materials.keyAlias,
+          'HMS_RELEASE_KEYSTORE_PWD': materials.keystorePassword,
+          'HMS_RELEASE_KEY_PWD': materials.keyPassword,
+          'HMS_COMPATIBLE_VERSION': materials.compatibleVersion,
+          'HAP_SIGN_LIBS': p.dirname(materials.hapSignToolJar),
         },
       );
       final combined = '${result.stdout}\n${result.stderr}'.trim();
@@ -225,14 +241,10 @@ class OhosDeviceSigner {
       return fallback;
     }
 
+    final home = env['HOME'] ?? '';
     final certDir = pick(
       'HMS_RELEASE_CERT_DIR',
-      p.join(
-        platform.environment['HOME'] ?? '',
-        'Documents',
-        'meta_app_2.0_ohos',
-        '鸿蒙发布证书',
-      ),
+      p.join(home, 'Documents', 'meta_app_2.0_ohos', '鸿蒙发布证书'),
     )!;
 
     final profile = pick(
@@ -243,14 +255,14 @@ class OhosDeviceSigner {
       'HMS_RELEASE_KEYSTORE',
       p.join(certDir, 'HMSRelease.p12'),
     )!;
-    final chain = pick(
-      'HMS_APP_CERT_CHAIN',
-      '/Volumes/FlutterHOS/temp/app_release_resign/appCertChain.cer',
-    )!;
-    final libs = pick(
-      'HAP_SIGN_LIBS',
-      '/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/lib',
-    )!;
+
+    // Prefer an existing chain; otherwise rebuild leaf→mid→root from
+    // Release发布.cer (same as docs/.../install_release_device.sh).
+    final chain = _resolveCertChain(
+      explicit: pick('HMS_APP_CERT_CHAIN'),
+      certDir: certDir,
+    );
+    final libs = _resolveHapSignLibs(pick('HAP_SIGN_LIBS'));
     final jar = p.join(libs, 'hap-sign-tool.jar');
 
     final missing = <String>[];
@@ -260,8 +272,10 @@ class OhosDeviceSigner {
     if (!File(keystore).existsSync()) {
       missing.add('HMS_RELEASE_KEYSTORE=$keystore');
     }
-    if (!File(chain).existsSync()) {
-      missing.add('HMS_APP_CERT_CHAIN=$chain');
+    if (chain == null || !File(chain).existsSync()) {
+      missing.add(
+        'HMS_APP_CERT_CHAIN (or rebuildable ${p.join(certDir, 'Release发布.cer')})',
+      );
     }
     if (!File(jar).existsSync()) {
       missing.add('hap-sign-tool.jar under HAP_SIGN_LIBS=$libs');
@@ -270,6 +284,7 @@ class OhosDeviceSigner {
       throw Exception(
         'Missing HarmonyOS device-sign materials for preview re-sign:\n'
         '  - ${missing.join('\n  - ')}\n'
+        'Profile default is 鸿蒙发布证书/指定设备发布.p7b.\n'
         'Or point HMS_DEVICE_SIGN_SCRIPT / FLUTTERPATCH_OHOS_WORKSPACE at '
         'sign_device_hap.sh.',
       );
@@ -279,12 +294,193 @@ class OhosDeviceSigner {
       hapSignToolJar: jar,
       profile: profile,
       keystore: keystore,
-      certChain: chain,
+      certChain: chain!,
       keyAlias: pick('HMS_RELEASE_KEY_ALIAS', 'HMSRelease')!,
       keystorePassword: pick('HMS_RELEASE_KEYSTORE_PWD', 'winner@2020')!,
       keyPassword: pick('HMS_RELEASE_KEY_PWD', 'winner@2020')!,
       compatibleVersion: pick('HMS_COMPATIBLE_VERSION', '23')!,
     );
+  }
+
+  /// Locates `hap-sign-tool.jar` (OpenHarmony SDK / DevEco).
+  String _resolveHapSignLibs(String? explicit) {
+    final candidates = <String>[
+      if (explicit != null && explicit.isNotEmpty) explicit,
+      p.join(
+        platform.environment['HOME'] ?? '',
+        'Library',
+        'OpenHarmony',
+        'Sdk',
+        '26.0.0',
+        'toolchains',
+        'lib',
+      ),
+      p.join(
+        platform.environment['HOME'] ?? '',
+        'Library',
+        'OpenHarmony',
+        'Sdk',
+        'default',
+        'openharmony',
+        'toolchains',
+        'lib',
+      ),
+      '/Applications/DevEco-Studio-26.app/Contents/sdk/default/openharmony/toolchains/lib',
+      '/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/lib',
+      if ((platform.environment['DEVECO_SDK_HOME'] ?? '').trim().isNotEmpty) ...[
+        p.join(
+          platform.environment['DEVECO_SDK_HOME']!.trim(),
+          'default',
+          'openharmony',
+          'toolchains',
+          'lib',
+        ),
+        p.join(
+          platform.environment['DEVECO_SDK_HOME']!.trim(),
+          'openharmony',
+          'toolchains',
+          'lib',
+        ),
+      ],
+    ];
+    for (final dir in candidates) {
+      if (File(p.join(dir, 'hap-sign-tool.jar')).existsSync()) {
+        return dir;
+      }
+    }
+    return candidates.firstWhere(
+      (d) => d.isNotEmpty,
+      orElse: () =>
+          '/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/lib',
+    );
+  }
+
+  /// Returns an existing leaf→mid→root chain, rebuilding from
+  /// `Release发布.cer` when needed.
+  String? _resolveCertChain({
+    required String? explicit,
+    required String certDir,
+  }) {
+    final home = platform.environment['HOME'] ?? '';
+    final candidates = <String>[
+      if (explicit != null && explicit.isNotEmpty) explicit,
+      '/Volumes/FlutterHOS/temp/app_release_resign/appCertChain.cer',
+      p.join(certDir, 'appCertChain.cer'),
+      p.join(
+        home,
+        'Library',
+        'Application Support',
+        'flutterpatch',
+        'ohos_sign',
+        'appCertChain.cer',
+      ),
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+
+    final releaseCer = File(p.join(certDir, 'Release发布.cer'));
+    if (!releaseCer.existsSync()) return null;
+
+    final dst = File(
+      p.join(
+        home,
+        'Library',
+        'Application Support',
+        'flutterpatch',
+        'ohos_sign',
+        'appCertChain.cer',
+      ),
+    );
+    dst.parent.createSync(recursive: true);
+    _rebuildAppCertChain(src: releaseCer, dst: dst);
+    return dst.path;
+  }
+
+  /// Reorders PEMs in [src] to leaf → intermediate → root for hap-sign-tool.
+  void _rebuildAppCertChain({required File src, required File dst}) {
+    final home = platform.environment['HOME'] ?? '';
+    final pyCandidates = [
+      p.join(
+        home,
+        'Documents',
+        'GitHub',
+        'flutter_patch_ohos',
+        'scripts',
+        'rebuild_app_cert_chain.py',
+      ),
+      '/Volumes/KingSSD/flutter_patch_ohos/scripts/rebuild_app_cert_chain.py',
+    ];
+    for (final script in pyCandidates) {
+      if (!File(script).existsSync()) continue;
+      final result = Process.runSync('python3', [
+        script,
+        '--src',
+        src.path,
+        '--dst',
+        dst.path,
+      ]);
+      if (result.exitCode == 0 && dst.existsSync()) return;
+      throw Exception(
+        'rebuild_app_cert_chain.py failed (exit ${result.exitCode}): '
+        '${result.stderr}\n${result.stdout}',
+      );
+    }
+
+    // Inline fallback (openssl subject parse), matching install_release_device.sh.
+    final inline = Process.runSync('python3', [
+      '-c',
+      r'''
+import re, subprocess, sys, tempfile
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+text = src.read_text()
+certs = re.findall(
+    r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+    text,
+    flags=re.S,
+)
+if len(certs) != 3:
+    raise SystemExit(f"expected 3 PEMs in {src}, got {len(certs)}")
+
+def subject(pem: str) -> str:
+    with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as f:
+        f.write(pem)
+        p = f.name
+    try:
+        r = subprocess.run(
+            ["openssl", "x509", "-noout", "-subject", "-in", p],
+            capture_output=True, text=True, check=True,
+        )
+        return r.stdout
+    finally:
+        Path(p).unlink(missing_ok=True)
+
+labeled = {}
+for c in certs:
+    sub = subject(c)
+    if "Root CA G2" in sub:
+        labeled["root"] = c
+    elif "Developer Relations CA G2" in sub:
+        labeled["mid"] = c
+    else:
+        labeled["leaf"] = c
+missing = [k for k in ("leaf", "mid", "root") if k not in labeled]
+if missing:
+    raise SystemExit(f"unclassified PEMs, missing={missing}")
+dst.parent.mkdir(parents=True, exist_ok=True)
+dst.write_text(labeled["leaf"] + "\n" + labeled["mid"] + "\n" + labeled["root"] + "\n")
+print(dst)
+''',
+      src.path,
+      dst.path,
+    ]);
+    if (inline.exitCode != 0 || !dst.existsSync()) {
+      throw Exception(
+        'Failed to rebuild appCertChain.cer from ${src.path}: '
+        '${inline.stderr}\n${inline.stdout}',
+      );
+    }
   }
 }
 

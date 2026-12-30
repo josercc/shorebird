@@ -20,6 +20,7 @@ void main() {
     final flutter = Directory(p.join(tmp.path, 'app'))..createSync();
     final android = Directory(p.join(tmp.path, 'android'))..createSync();
     final ios = Directory(p.join(tmp.path, 'ios'))..createSync();
+    final ohos = Directory(p.join(tmp.path, 'ohos'))..createSync();
 
     final depsYaml = withDep
         ? '''
@@ -57,6 +58,23 @@ flutter:
       ..writeAsStringSync('import Flutter');
     File(p.join(ios.path, 'Podfile')).writeAsStringSync('platform :ios');
 
+    File(p.join(ohos.path, 'entry', 'src', 'main', 'module.json5'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{ "module": {} }');
+    File(
+        p.join(
+          ohos.path,
+          'entry',
+          'src',
+          'main',
+          'ets',
+          'entryability',
+          'EntryAbility.ets',
+        ),
+      )
+      ..createSync(recursive: true)
+      ..writeAsStringSync('export default class EntryAbility {}');
+
     final packages = <Map<String, String>>[
       {'name': 'demo', 'rootUri': '../', 'packageUri': 'lib/'},
     ];
@@ -78,6 +96,9 @@ flutter:
       File(p.join(dep.path, 'android', 'src', 'main', 'java', 'P.java'))
         ..createSync(recursive: true)
         ..writeAsStringSync('class P {}');
+      File(p.join(dep.path, 'ohos', 'src', 'main', 'ets', 'Plugin.ets'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('export class Plugin {}');
 
       File(p.join(flutter.path, 'pubspec.lock')).writeAsStringSync('''
 packages:
@@ -251,16 +272,18 @@ packages:
     );
   });
 
-  test('android or ios changes are not OTA supported', () async {
+  test('android or ios or ohos changes are not OTA supported', () async {
     final flutter = await makeApp();
     final android = p.join(tmp.path, 'android');
     final ios = p.join(tmp.path, 'ios');
+    final ohos = p.join(tmp.path, 'ohos');
     final out = p.join(tmp.path, 'snap.json');
 
     await checkOta(
       flutterDir: flutter.path,
       androidDir: android,
       iosDir: ios,
+      ohosDir: ohos,
       outPath: out,
     );
 
@@ -272,6 +295,7 @@ packages:
       flutterDir: flutter.path,
       androidDir: android,
       iosDir: ios,
+      ohosDir: ohos,
       outPath: out,
     );
     expect(androidResult.otaSupported, isFalse);
@@ -287,11 +311,37 @@ packages:
       flutterDir: flutter.path,
       androidDir: android,
       iosDir: ios,
+      ohosDir: ohos,
       outPath: out,
     );
     expect(iosResult.otaSupported, isFalse);
     expect(
       iosResult.blockingChanges.any((c) => c.category == 'ios'),
+      isTrue,
+    );
+
+    File(
+      p.join(
+        ohos,
+        'entry',
+        'src',
+        'main',
+        'ets',
+        'entryability',
+        'EntryAbility.ets',
+      ),
+    ).writeAsStringSync('export default class EntryAbility { /* changed */ }');
+
+    final ohosResult = await checkOta(
+      flutterDir: flutter.path,
+      androidDir: android,
+      iosDir: ios,
+      ohosDir: ohos,
+      outPath: out,
+    );
+    expect(ohosResult.otaSupported, isFalse);
+    expect(
+      ohosResult.blockingChanges.any((c) => c.category == 'ohos'),
       isTrue,
     );
   });
@@ -404,6 +454,115 @@ packages:
         path: 'lib/main.dart',
         platform: 'android',
       ),
+      isTrue,
+    );
+    expect(
+      isOtaPathRelevantForPlatform(
+        category: 'ohos',
+        path: 'entry/src/main/ets/EntryAbility.ets',
+        platform: 'android',
+      ),
+      isFalse,
+    );
+    expect(
+      isOtaPathRelevantForPlatform(
+        category: 'flutter_native',
+        path: 'package:cam/ohos/src/main/ets/Plugin.ets',
+        platform: 'ohos',
+      ),
+      isTrue,
+    );
+    expect(
+      isOtaPathRelevantForPlatform(
+        category: 'flutter_native',
+        path: 'package:cam/ohos/src/main/ets/Plugin.ets',
+        platform: 'android',
+      ),
+      isFalse,
+    );
+  });
+
+  test('platform=ohos scans host ets and ignores android/ios noise', () async {
+    final flutter = await makeApp(withDep: true);
+    final android = p.join(tmp.path, 'android');
+    final ios = p.join(tmp.path, 'ios');
+    final ohos = p.join(tmp.path, 'ohos');
+    final out = p.join(tmp.path, 'snap.json');
+
+    final baseline = await checkOta(
+      flutterDir: flutter.path,
+      androidDir: android,
+      iosDir: ios,
+      ohosDir: ohos,
+      outPath: out,
+      platform: 'ohos',
+    );
+    expect(baseline.snapshot.ohosDir, isNotNull);
+    expect(baseline.snapshot.androidDir, isNull);
+    expect(baseline.snapshot.iosDir, isNull);
+    expect(baseline.snapshot.files.any((f) => f.category == 'ohos'), isTrue);
+    expect(baseline.snapshot.files.any((f) => f.category == 'android'), isFalse);
+    expect(baseline.snapshot.files.any((f) => f.category == 'ios'), isFalse);
+    expect(
+      baseline.snapshot.files.any(
+        (f) => f.path.contains('package:dep_pkg/ohos/'),
+      ),
+      isTrue,
+    );
+    expect(
+      baseline.snapshot.files.any(
+        (f) => f.path.contains('package:dep_pkg/android/'),
+      ),
+      isFalse,
+    );
+
+    File(
+      p.join(android, 'app', 'src', 'main', 'kotlin', 'MainActivity.kt'),
+    ).writeAsStringSync('class MainActivityAndroidNoise');
+    File(
+      p.join(ios, 'Runner', 'AppDelegate.swift'),
+    ).writeAsStringSync('import Flutter\n// ios noise');
+
+    final noiseResult = await checkOta(
+      flutterDir: flutter.path,
+      androidDir: android,
+      iosDir: ios,
+      ohosDir: ohos,
+      outPath: out,
+      platform: 'ohos',
+      writeSnapshot: false,
+    );
+    expect(
+      noiseResult.blockingChanges.any(
+        (c) => c.category == 'android' || c.category == 'ios',
+      ),
+      isFalse,
+    );
+
+    File(
+      p.join(
+        ohos,
+        'entry',
+        'src',
+        'main',
+        'ets',
+        'entryability',
+        'EntryAbility.ets',
+      ),
+    ).writeAsStringSync('export default class EntryAbility { /* ohos */ }');
+
+    final ohosResult = await checkOta(
+      flutterDir: flutter.path,
+      androidDir: android,
+      iosDir: ios,
+      ohosDir: ohos,
+      outPath: out,
+      platform: 'ohos',
+      writeSnapshot: false,
+    );
+    expect(ohosResult.otaSupported, isFalse);
+    expect(
+      ohosResult.blockingChanges.any((c) => c.category == 'ohos'),
       isTrue,
     );
   });

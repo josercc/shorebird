@@ -17,6 +17,7 @@ class SnapshotUploadOptions {
     required this.appId,
     this.androidDir,
     this.iosDir,
+    this.ohosDir,
     this.snapshotPath,
     this.notes,
     this.channel = 'stable',
@@ -34,6 +35,7 @@ class SnapshotUploadOptions {
   final String appId;
   final String? androidDir;
   final String? iosDir;
+  final String? ohosDir;
   final String? snapshotPath;
   final String? notes;
   final String channel;
@@ -57,11 +59,15 @@ Future<Map<String, dynamic>> uploadReleaseSnapshot(
       flutterDir: opts.flutterDir,
       androidDir: opts.androidDir,
       iosDir: opts.iosDir,
+      ohosDir: opts.ohosDir,
       outPath: opts.snapshotPath,
       writeSnapshot: true,
       // Upload uses current tree as the release baseline — no local compare.
       skipLocalBaseline: true,
       includeDev: opts.includeDev,
+      // Scope native trees to the release platform when set (ohos must not
+      // inherit android/ios host files as its baseline).
+      platform: opts.platform,
     );
     snapshotFile = scanned.outPath;
     stdout.writeln(
