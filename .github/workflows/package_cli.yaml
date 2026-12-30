@@ -26,8 +26,9 @@ permissions:
   contents: write
 
 jobs:
-  # Linux + Windows first (plentiful runners). Mac runs separately so two
-  # hosted macOS jobs do not compete for the scarce shared pool at once.
+  # Linux / Windows on plentiful runners. Mac is a separate job group so we can
+  # re-run only macOS after GitHub's hosted-mac capacity cancels a queue wait
+  # (~15m "not acquired by Runner of type hosted") without rebuilding everything.
   build:
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -90,25 +91,28 @@ jobs:
           path: dist/cli/flutterpatch-cli-*.${{ matrix.archive_ext }}
           if-no-files-found: error
 
+  # No `needs: build`: enter the mac queue immediately (in parallel with Linux /
+  # Windows). Raising timeout-minutes does not help acquisition — GitHub cancels
+  # unassigned hosted-mac jobs after ~15m regardless.
   build-mac:
     name: Build ${{ matrix.target }}
-    needs: build
     runs-on: ${{ matrix.runner }}
-    # Allow longer queue + build; hosted macOS often waits before pickup.
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      # One mac job at a time — avoids arm64 + intel both stuck Waiting.
+      # One mac at a time — arm64 + intel both Waiting doubles pressure on the pool.
       max-parallel: 1
       matrix:
         include:
-          - target: macos-arm64
-            runner: macos-latest
-            architecture: arm64
-            archive_ext: tar.gz
+          # Intel first: better free-pool hit rate than arm64 under capacity crunch.
           - target: macos-x64
             runner: macos-15-intel
             architecture: x64
+            archive_ext: tar.gz
+          # Pin macos-15; macos-latest (macos-26) is often worse for acquisition.
+          - target: macos-arm64
+            runner: macos-15
+            architecture: arm64
             archive_ext: tar.gz
 
     steps:
