@@ -174,12 +174,13 @@ app_id: test_app_id
       expect(shorebirdYaml.uploadPatchResources, isNull);
     });
 
-    test('can be deserialized with flutter/android/ios paths', () {
+    test('can be deserialized with flutter/android/ios/ohos paths', () {
       const yaml = '''
 app_id: test_app_id
 flutter: .
 android: ../android_host
 ios: ../ios_host
+ohos: ../ohos
 ''';
       final shorebirdYaml = checkedYamlDecode(
         yaml,
@@ -189,9 +190,24 @@ ios: ../ios_host
       expect(shorebirdYaml.flutter, '.');
       expect(shorebirdYaml.android, '../android_host');
       expect(shorebirdYaml.ios, '../ios_host');
+      expect(shorebirdYaml.ohos, '../ohos');
     });
 
-    test('defaults flutter/android/ios to null', () {
+    test('ohos accepts legacy map project/path keys', () {
+      const yaml = '''
+app_id: test_app_id
+ohos:
+  project: ../harmony
+  precheck_report: build/ohos/precheck.json
+''';
+      final shorebirdYaml = checkedYamlDecode(
+        yaml,
+        (m) => ShorebirdYaml.fromJson(m!),
+      );
+      expect(shorebirdYaml.ohos, '../harmony');
+    });
+
+    test('defaults flutter/android/ios/ohos to null', () {
       const yaml = '''
 app_id: test_app_id
 ''';
@@ -202,6 +218,7 @@ app_id: test_app_id
       expect(shorebirdYaml.flutter, isNull);
       expect(shorebirdYaml.android, isNull);
       expect(shorebirdYaml.ios, isNull);
+      expect(shorebirdYaml.ohos, isNull);
     });
 
     test('can be deserialized with preview android/ios host settings', () {

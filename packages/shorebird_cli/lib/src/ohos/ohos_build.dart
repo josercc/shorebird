@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/ohos/ohos_flutter.dart';
 import 'package:shorebird_cli/src/ohos/ohos_hotfix_pipeline.dart';
@@ -10,23 +11,31 @@ import 'package:yaml/yaml.dart';
 
 /// Resolves HarmonyOS (ohos) build settings for flutterpatch release/patch.
 ///
-/// The Flutter **project root** is the build workspace. No
-/// `shorebird.yaml` `ohos.workspace` / `out_app` / `out_zip` required.
+/// The Flutter **project root** is the build workspace. HarmonyOS native
+/// sources may live beside Flutter via `shorebird.yaml` `ohos:` (same as
+/// `android:` / `ios:`). Legacy `ohos.workspace` / `out_app` / `out_zip`
+/// are not required.
 ///
-/// Default artifacts (under the project):
+/// Default artifacts (under the Flutter project):
 /// - `.app` → `build/ohos/app/*.app` (from `flutter build app`)
 /// - baseline → `build/ohos/flutterpatch/baseline/` (dbc/linker input)
 /// - `hotfix.zip` → `build/ohos/flutterpatch/hotfix.zip` (dbc+linker pipeline)
 class OhosBuildConfig {
   OhosBuildConfig({
     required this.projectRoot,
+    required this.ohosProject,
     required this.bundleName,
     required this.flutterBinary,
     this.precheckReportRel,
   });
 
-  /// Flutter project root (`pubspec.yaml` + `ohos/`).
+  /// Flutter project root (`pubspec.yaml`).
   final Directory projectRoot;
+
+  /// HarmonyOS project root (`AppScope` / `entry` / …).
+  ///
+  /// Defaults to `<flutter>/ohos`, or `shorebird.yaml` `ohos:` when set.
+  final Directory ohosProject;
 
   /// HarmonyOS bundleName (from app.json5 / override).
   final String bundleName;
@@ -58,8 +67,7 @@ class OhosBuildConfig {
 
   /// Best-effort signed `.app` from the last `flutter build app`.
   File? get outApp {
-    final found = findBuiltApp(projectRoot);
-    return found;
+    return findBuiltApp(projectRoot, ohosProject: ohosProject);
   }
 
   /// Patch-time surface precheck JSON, if configured or present at default.
@@ -78,10 +86,12 @@ class OhosBuildConfig {
 
   /// Resolve HarmonyOS `bundleName` for init / upload binding.
   ///
-  /// Order: [explicit] → `FLUTTERPATCH_OHOS_BUNDLE` → project
-  /// `ohos/**/app.json5` (`bundleName`). Not read from `shorebird.yaml`.
+  /// Order: [explicit] → `FLUTTERPATCH_OHOS_BUNDLE` →
+  /// `[ohosProject]/**/app.json5` (`bundleName`). Not read from
+  /// `shorebird.yaml`.
   static String? resolveBundleName({
     required Directory projectRoot,
+    Directory? ohosProject,
     String? explicit,
   }) {
     final fromExplicit = explicit?.trim();
@@ -92,7 +102,8 @@ class OhosBuildConfig {
     final env = Platform.environment['FLUTTERPATCH_OHOS_BUNDLE']?.trim();
     if (env != null && env.isNotEmpty) return env;
 
-    final inferred = _inferBundleNameFromProject(projectRoot);
+    final ohosDir = ohosProject ?? _resolveOhosDir(projectRoot);
+    final inferred = _inferBundleNameFromOhosDir(ohosDir);
     if (inferred != null && inferred.isNotEmpty) return inferred;
 
     return null;
@@ -101,12 +112,14 @@ class OhosBuildConfig {
   /// Newest `*.app` from Flutter-OH / flutterpatch staging dirs.
   ///
   /// Searches (in order of preference after mtime):
-  /// - `build/ohos/app/*.app` (flutterpatch staging)
-  /// - `ohos/build/outputs/**/*.app` (Flutter-OH / hvigor default)
-  static File? findBuiltApp(Directory projectRoot) {
+  /// - `<flutter>/build/ohos/app/*.app` (flutterpatch staging)
+  /// - `<ohos>/build/outputs/**/*.app` (Flutter-OH / hvigor default)
+  static File? findBuiltApp(
+    Directory projectRoot, {
+    Directory? ohosProject,
+  }) {
     final apps = <File>[];
-    void collect(String relative, {required bool recursive}) {
-      final dir = Directory(p.join(projectRoot.path, relative));
+    void collect(Directory dir, {required bool recursive}) {
       if (!dir.existsSync()) return;
       final entities = recursive
           ? dir.listSync(recursive: true, followLinks: false)
@@ -118,8 +131,15 @@ class OhosBuildConfig {
       }
     }
 
-    collect('build/ohos/app', recursive: false);
-    collect('ohos/build/outputs', recursive: true);
+    collect(
+      Directory(p.join(projectRoot.path, 'build', 'ohos', 'app')),
+      recursive: false,
+    );
+    final ohosDir = ohosProject ?? _resolveOhosDir(projectRoot);
+    collect(
+      Directory(p.join(ohosDir.path, 'build', 'outputs')),
+      recursive: true,
+    );
     if (apps.isEmpty) return null;
 
     int score(File f) {
@@ -138,7 +158,32 @@ class OhosBuildConfig {
     return apps.first;
   }
 
-  static OhosBuildConfig resolve({required Directory projectRoot}) {
+  /// Resolves the HarmonyOS project directory.
+  ///
+  /// Order: [ohosProject] → `shorebird.yaml` `ohos:` → `<flutter>/ohos`.
+  static Directory _resolveOhosDir(Directory projectRoot) {
+    try {
+      final yaml = shorebirdEnv.getShorebirdYaml();
+      final yamlRoot =
+          shorebirdEnv.getShorebirdProjectRoot() ?? projectRoot;
+      final dirs = resolveProjectDirs(
+        yaml: yaml,
+        yamlRoot: yamlRoot,
+        cwd: projectRoot,
+      );
+      if (dirs.ohos != null && dirs.ohos!.isNotEmpty) {
+        return Directory(dirs.ohos!);
+      }
+      return Directory(p.join(dirs.flutter, 'ohos'));
+    } on Object {
+      return Directory(p.join(projectRoot.path, 'ohos'));
+    }
+  }
+
+  static OhosBuildConfig resolve({
+    required Directory projectRoot,
+    Directory? ohosProject,
+  }) {
     if (!projectRoot.existsSync()) {
       throw StateError('Flutter project root missing: ${projectRoot.path}');
     }
@@ -147,20 +192,24 @@ class OhosBuildConfig {
         'Not a Flutter project (missing pubspec.yaml): ${projectRoot.path}',
       );
     }
-    final ohosDir = Directory(p.join(projectRoot.path, 'ohos'));
+    final ohosDir = ohosProject ?? _resolveOhosDir(projectRoot);
     if (!ohosDir.existsSync()) {
       throw StateError(
-        'Missing ohos/ directory under ${projectRoot.path}. '
-        'HarmonyOS release/patch require a Flutter-OH project.',
+        'Missing HarmonyOS project at ${ohosDir.path}.\n'
+        'Set shorebird.yaml `ohos:` (like android/ios), e.g. `ohos: ../ohos`, '
+        'or place an `ohos/` directory under the Flutter project.',
       );
     }
 
-    final bundleName = resolveBundleName(projectRoot: projectRoot);
+    final bundleName = resolveBundleName(
+      projectRoot: projectRoot,
+      ohosProject: ohosDir,
+    );
     if (bundleName == null || bundleName.isEmpty) {
       throw StateError(
         'HarmonyOS bundleName not found.\n'
-        'Set bundleName in ohos/**/app.json5, or pass --bundle-name / '
-        'FLUTTERPATCH_OHOS_BUNDLE.',
+        'Set bundleName in ${ohosDir.path}/**/app.json5, or pass '
+        '--bundle-name / FLUTTERPATCH_OHOS_BUNDLE.',
       );
     }
 
@@ -174,8 +223,9 @@ class OhosBuildConfig {
       if (value != null && value.isNotEmpty) {
         logger.warn(
           'shorebird.yaml ohos.$key is ignored. '
-          'Builds use the Flutter project root, `flutter build app`, and '
-          'the built-in dbc/linker pipeline under tool/ohos_hotfix.',
+          'Use top-level `ohos:` for the HarmonyOS project path (like '
+          'android/ios). Builds use the Flutter project root, '
+          '`flutter build app`, and tool/ohos_hotfix.',
         );
         break;
       }
@@ -183,6 +233,7 @@ class OhosBuildConfig {
 
     return OhosBuildConfig(
       projectRoot: projectRoot,
+      ohosProject: ohosDir,
       bundleName: bundleName,
       flutterBinary: flutterBin,
       precheckReportRel:
@@ -218,12 +269,12 @@ class OhosBuildConfig {
       versionName: versionName,
       versionCode: versionCode,
     );
-    final app = findBuiltApp(projectRoot);
+    final app = findBuiltApp(projectRoot, ohosProject: ohosProject);
     if (app == null || !app.existsSync()) {
       throw StateError(
         'flutter build app finished but no .app under '
         '${p.join(projectRoot.path, 'build', 'ohos', 'app')} or '
-        '${p.join(projectRoot.path, 'ohos', 'build', 'outputs')}',
+        '${p.join(ohosProject.path, 'build', 'outputs')}',
       );
     }
     _stageBuiltApp(projectRoot, app);
@@ -339,7 +390,7 @@ with zipfile.ZipFile(app) as z:
     // Host SDK ≤API24 lacks AutoFill(API26) types used by Flutter-OH embedding.
     ohosFlutter.patchAutofillForHostSdk(
       flutterRoot: flutterSdkRoot,
-      projectOhosDir: Directory(p.join(projectRoot.path, 'ohos')),
+      projectOhosDir: ohosProject,
     );
 
     logger.info('Running: $flutterBinary ${args.join(' ')}');
@@ -449,8 +500,12 @@ print(f"{vn}+{vc}")
     if (!yamlFile.existsSync()) return const {};
     try {
       final doc = loadYaml(yamlFile.readAsStringSync());
-      if (doc is YamlMap && doc['ohos'] is YamlMap) {
-        return Map<dynamic, dynamic>.from(doc['ohos'] as YamlMap);
+      if (doc is! YamlMap) return const {};
+      final ohos = doc['ohos'];
+      // Preferred form is a path string (`ohos: ../ohos`); legacy map still
+      // carries optional keys like `precheck_report`.
+      if (ohos is YamlMap) {
+        return Map<dynamic, dynamic>.from(ohos);
       }
     } on Object {
       // ignore malformed
@@ -459,8 +514,7 @@ print(f"{vn}+{vc}")
   }
 
   /// Best-effort read of `bundleName` from HarmonyOS `app.json5` files.
-  static String? _inferBundleNameFromProject(Directory projectRoot) {
-    final ohosRoot = Directory(p.join(projectRoot.path, 'ohos'));
+  static String? _inferBundleNameFromOhosDir(Directory ohosRoot) {
     if (!ohosRoot.existsSync()) return null;
 
     final bundleNamePattern = RegExp(

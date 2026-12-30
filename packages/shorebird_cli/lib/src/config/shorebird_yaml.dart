@@ -34,6 +34,32 @@ class ShorebirdYaml {
     this.preview,
   });
 
+  /// Parses [ohos] as a path string (preferred) or a legacy map.
+  ///
+  /// Map form may use `project` / `path` / `dir` for the HarmonyOS project
+  /// directory. Other map keys (e.g. `precheck_report`) are ignored here and
+  /// still read from the raw YAML where needed.
+  static String? ohosPathFromJson(Object? value) {
+    if (value == null) return null;
+    if (value is String) {
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+    if (value is Map) {
+      for (final key in ['project', 'path', 'dir']) {
+        final candidate = value[key]?.toString().trim();
+        if (candidate != null && candidate.isNotEmpty) return candidate;
+      }
+      return null;
+    }
+    throw FormatException(
+      'ohos must be a path string (like android/ios) or a map, got $value',
+    );
+  }
+
+  /// Serializes [ohos] as a path string.
+  static Object? ohosPathToJson(String? value) => value;
+
   /// Creates a [ShorebirdYaml] from a JSON map.
   factory ShorebirdYaml.fromJson(Map<dynamic, dynamic> json) =>
       _$ShorebirdYamlFromJson(json);
@@ -114,17 +140,29 @@ class ShorebirdYaml {
   /// `preview.ios.host_project` is omitted.
   final String? ios;
 
-  /// Optional legacy HarmonyOS keys (ignored for build paths).
+  /// HarmonyOS project directory (contains `AppScope` / `entry` / etc).
   ///
-  /// Prefer:
-  /// - Flutter pin → `.flutterpatchrc` (`flutter use --ohos`)
-  /// - bundleName → `ohos/**/app.json5`
-  /// - builds → project root via `flutter build app` + built-in
-  ///   `tool/ohos_hotfix` dbc/linker pipeline
+  /// Same semantics as [android] / [ios]: relative paths are resolved
+  /// against the directory that contains `shorebird.yaml`. When omitted,
+  /// `<flutter>/ohos` is used if it exists.
   ///
-  /// `workspace` / `build_script` / `out_app` / `out_zip` are ignored.
-  /// Optional: `precheck_report` (relative path under the project).
-  final Map<String, dynamic>? ohos;
+  /// Example (sibling of the Flutter app):
+  /// ```yaml
+  /// flutter: ./
+  /// android: ../android
+  /// ios: ../ios
+  /// ohos: ../ohos
+  /// ```
+  ///
+  /// Legacy map form is still accepted for migration (`project` / `path` /
+  /// `dir`). Pins → `.flutterpatchrc`; bundleName → `**/app.json5`.
+  /// Deprecated map keys (`workspace` / `build_script` / `out_app` /
+  /// `out_zip` / `flutter_version`) are ignored for path resolution.
+  @JsonKey(
+    fromJson: ShorebirdYaml.ohosPathFromJson,
+    toJson: ShorebirdYaml.ohosPathToJson,
+  )
+  final String? ohos;
 
   /// Optional overrides for Flutter module (`aar` / `ios-framework`) preview.
   ///

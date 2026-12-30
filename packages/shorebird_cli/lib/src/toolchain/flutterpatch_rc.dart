@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:yaml/yaml.dart';
 
 /// Filename for the project-level Flutter toolchain pin (FVM-style).
 const flutterpatchRcFileName = '.flutterpatchrc';
@@ -340,8 +341,17 @@ class OhosFlutterPinResolver {
 
   Map<dynamic, dynamic>? _readOhosYaml() {
     try {
-      // Legacy fallback only.
-      return shorebirdEnv.getShorebirdYaml()?.ohos;
+      // Legacy fallback only: when `ohos:` was a map with flutter_version /
+      // engine_revision. Preferred form is a path string like android/ios.
+      final root = shorebirdEnv.getShorebirdProjectRoot();
+      if (root == null) return null;
+      final file = shorebirdEnv.getShorebirdYamlFile(cwd: root);
+      if (!file.existsSync()) return null;
+      final doc = loadYaml(file.readAsStringSync());
+      if (doc is YamlMap && doc['ohos'] is YamlMap) {
+        return Map<dynamic, dynamic>.from(doc['ohos'] as YamlMap);
+      }
+      return null;
     } on Object {
       return null;
     }

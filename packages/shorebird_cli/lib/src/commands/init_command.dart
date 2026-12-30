@@ -582,7 +582,7 @@ Or save a local token for this base_url: ${lightCyan.wrap('flutterpatch account 
     required Directory projectRoot,
     required String baseUrl,
     Map<String, String>? flavors,
-    Map<String, dynamic>? ohos,
+    String? ohos,
   }) {
     if (shorebirdEnv.hasShorebirdYaml) {
       _patchShorebirdYaml(
@@ -613,15 +613,15 @@ base_url:
 # After patch: diff local assets vs server baseline and push changed_resources.
 # upload_patch_resources: true
 
-# Project directories for OTA scans (relative to this file, or absolute).
+# Project directories (relative to this file, or absolute).
 # Default flutter = directory where flutterpatch is run.
-# upload-snapshot / check-ota also scan android + ios; upload-resources only
-# needs flutter.
+# android / ios / ohos may sit beside Flutter (same pattern).
 # flutter: .
-# android: ./android
-# ios: ./ios
+# android: ../android
+# ios: ../ios
+# ohos: ../ohos
 
-# HarmonyOS bundleName is read from ohos/**/app.json5 (not configured here).
+# HarmonyOS bundleName is read from <ohos>/**/app.json5 (not configured here).
 # Flutter SDK pins: .flutterpatchrc (flutterpatch flutter use --ohos).
 ''';
 
@@ -650,21 +650,14 @@ base_url:
     String? appId,
     String? baseUrl,
     Map<String, String>? flavors,
-    Map<String, dynamic>? ohos,
+    String? ohos,
   }) {
     final file = shorebirdEnv.getShorebirdYamlFile(cwd: projectRoot);
     final editor = YamlEditor(file.readAsStringSync());
     if (appId != null) editor.update(['app_id'], appId);
     if (baseUrl != null) editor.update(['base_url'], baseUrl);
     if (flavors != null) editor.update(['flavors'], flavors);
-    if (ohos != null) {
-      // Merge so we do not wipe workspace / build_script / etc.
-      final merged = <String, dynamic>{
-        ...?shorebirdEnv.getShorebirdYaml()?.ohos,
-        ...ohos,
-      };
-      editor.update(['ohos'], merged);
-    }
+    if (ohos != null) editor.update(['ohos'], ohos);
     file.writeAsStringSync(editor.toString());
   }
 

@@ -51,7 +51,7 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
       ios: $checkedConvert('ios', (v) => v as String?),
       ohos: $checkedConvert(
         'ohos',
-        (v) => (v as Map?)?.map((k, e) => MapEntry(k as String, e)),
+        (v) => ShorebirdYaml.ohosPathFromJson(v),
       ),
       preview: $checkedConvert(
         'preview',

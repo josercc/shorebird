@@ -26,7 +26,7 @@ void main() {
           isA<StateError>().having(
             (e) => e.message,
             'message',
-            contains('ohos/'),
+            contains('Missing HarmonyOS project'),
           ),
         ),
       );
@@ -45,6 +45,35 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('accepts external ohos project via resolve(ohosProject:)', () {
+      File(p.join(project.path, 'pubspec.yaml')).writeAsStringSync('name: x\n');
+      final externalOhos = Directory(p.join(project.path, 'sibling_ohos'))
+        ..createSync();
+      final appJson = File(
+        p.join(externalOhos.path, 'AppScope', 'app.json5'),
+      )..createSync(recursive: true);
+      appJson.writeAsStringSync('{"app":{"bundleName":"com.external.hm"}}');
+
+      Object? error;
+      OhosBuildConfig? cfg;
+      try {
+        cfg = OhosBuildConfig.resolve(
+          projectRoot: project,
+          ohosProject: externalOhos,
+        );
+      } on Object catch (e) {
+        error = e;
+      }
+      // May fail later (no Flutter SDK in zone) — must resolve ohos path.
+      if (cfg != null) {
+        expect(cfg.ohosProject.path, equals(externalOhos.path));
+        expect(cfg.bundleName, equals('com.external.hm'));
+      } else {
+        expect('$error', isNot(contains('Missing HarmonyOS project')));
+        expect('$error', isNot(contains('bundleName')));
+      }
     });
 
     test('does not require shorebird.yaml ohos.workspace', () {

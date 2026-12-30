@@ -4,13 +4,14 @@ import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 
-/// Resolved Flutter / Android / iOS project directories for OTA scans.
+/// Resolved Flutter / Android / iOS / HarmonyOS project directories.
 class ProjectDirs {
   /// Creates resolved project directories.
   const ProjectDirs({
     required this.flutter,
     this.android,
     this.ios,
+    this.ohos,
   });
 
   /// Flutter project root (contains `pubspec.yaml` / `lib`).
@@ -21,22 +22,27 @@ class ProjectDirs {
 
   /// iOS project root, if configured or discovered.
   final String? ios;
+
+  /// HarmonyOS project root, if configured or discovered.
+  final String? ohos;
 }
 
 /// Resolves project directories for OTA snapshot / resource scans.
 ///
 /// Precedence for each path:
-/// 1. Explicit CLI option ([flutterCli] / [androidCli] / [iosCli])
+/// 1. Explicit CLI option ([flutterCli] / [androidCli] / [iosCli] / [ohosCli])
 /// 2. Matching field in [yaml] (paths relative to the `shorebird.yaml`
 ///    directory, or absolute)
 /// 3. Defaults:
 ///    - flutter → [cwd] (where `flutterpatch` was invoked)
 ///    - android → `<flutter>/android` when that directory exists
 ///    - ios → `<flutter>/ios` when that directory exists
+///    - ohos → `<flutter>/ohos` when that directory exists
 ProjectDirs resolveProjectDirs({
   String? flutterCli,
   String? androidCli,
   String? iosCli,
+  String? ohosCli,
   ShorebirdYaml? yaml,
   Directory? yamlRoot,
   Directory? cwd,
@@ -66,7 +72,19 @@ ProjectDirs resolveProjectDirs({
     discovered: Directory(p.join(flutter, 'ios')),
   );
 
-  return ProjectDirs(flutter: flutter, android: android, ios: ios);
+  final ohos = _resolveOptionalPath(
+    cli: ohosCli,
+    fromYaml: yaml?.ohos,
+    configRoot: configRoot,
+    discovered: Directory(p.join(flutter, 'ohos')),
+  );
+
+  return ProjectDirs(
+    flutter: flutter,
+    android: android,
+    ios: ios,
+    ohos: ohos,
+  );
 }
 
 String _resolvePath({

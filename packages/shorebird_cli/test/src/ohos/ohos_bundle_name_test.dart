@@ -39,16 +39,39 @@ void main() {
   }
 }
 ''');
+      // Top-level ohos path (android/ios parity); bundleName still from
+      // app.json5, not from yaml keys.
       File(p.join(project.path, 'shorebird.yaml')).writeAsStringSync('''
 app_id: test
-ohos:
-  bundle_name: com.from.yaml.hm
-  arch: arm64
+ohos: ./ohos
 ''');
 
       expect(
         OhosBuildConfig.resolveBundleName(projectRoot: project),
         equals('com.from.appjson.hm'),
+      );
+    });
+
+    test('infers from external ohos project directory', () {
+      final external = Directory(p.join(project.path, 'external_ohos'))
+        ..createSync();
+      final appJson = File(
+        p.join(external.path, 'AppScope', 'app.json5'),
+      )..createSync(recursive: true);
+      appJson.writeAsStringSync('''
+{
+  "app": {
+    "bundleName": "com.external.hm"
+  }
+}
+''');
+
+      expect(
+        OhosBuildConfig.resolveBundleName(
+          projectRoot: project,
+          ohosProject: external,
+        ),
+        equals('com.external.hm'),
       );
     });
 

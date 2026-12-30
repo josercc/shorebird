@@ -30,12 +30,14 @@ void main() {
       expect(dirs.ios, isNull);
     });
 
-    test('uses shorebird.yaml flutter/android/ios relative to yaml root', () {
+    test('uses shorebird.yaml flutter/android/ios/ohos relative to yaml root',
+        () {
       final flutter = Directory(p.join(yamlRoot.path, 'my_flutter'))
         ..createSync();
       final android = Directory(p.join(yamlRoot.path, 'native_android'))
         ..createSync();
       final ios = Directory(p.join(yamlRoot.path, 'native_ios'))..createSync();
+      final ohos = Directory(p.join(yamlRoot.path, 'native_ohos'))..createSync();
 
       final dirs = resolveProjectDirs(
         yaml: const ShorebirdYaml(
@@ -43,6 +45,7 @@ void main() {
           flutter: 'my_flutter',
           android: 'native_android',
           ios: 'native_ios',
+          ohos: 'native_ohos',
         ),
         yamlRoot: yamlRoot,
         cwd: cwd,
@@ -51,6 +54,7 @@ void main() {
       expect(dirs.flutter, p.normalize(p.absolute(flutter.path)));
       expect(dirs.android, p.normalize(p.absolute(android.path)));
       expect(dirs.ios, p.normalize(p.absolute(ios.path)));
+      expect(dirs.ohos, p.normalize(p.absolute(ohos.path)));
     });
 
     test('cli flags override yaml values', () {
@@ -59,16 +63,19 @@ void main() {
       final cliAndroid = Directory(p.join(tempDir.path, 'cli_android'))
         ..createSync();
       final cliIos = Directory(p.join(tempDir.path, 'cli_ios'))..createSync();
+      final cliOhos = Directory(p.join(tempDir.path, 'cli_ohos'))..createSync();
 
       final dirs = resolveProjectDirs(
         flutterCli: cliFlutter.path,
         androidCli: cliAndroid.path,
         iosCli: cliIos.path,
+        ohosCli: cliOhos.path,
         yaml: const ShorebirdYaml(
           appId: 'app',
           flutter: 'ignored',
           android: 'ignored',
           ios: 'ignored',
+          ohos: 'ignored',
         ),
         yamlRoot: yamlRoot,
         cwd: cwd,
@@ -77,12 +84,14 @@ void main() {
       expect(dirs.flutter, p.normalize(p.absolute(cliFlutter.path)));
       expect(dirs.android, p.normalize(p.absolute(cliAndroid.path)));
       expect(dirs.ios, p.normalize(p.absolute(cliIos.path)));
+      expect(dirs.ohos, p.normalize(p.absolute(cliOhos.path)));
     });
 
-    test('discovers android/ios under flutter when not configured', () {
+    test('discovers android/ios/ohos under flutter when not configured', () {
       final flutter = Directory(p.join(cwd.path, 'app'))..createSync();
       final android = Directory(p.join(flutter.path, 'android'))..createSync();
       final ios = Directory(p.join(flutter.path, 'ios'))..createSync();
+      final ohos = Directory(p.join(flutter.path, 'ohos'))..createSync();
 
       final dirs = resolveProjectDirs(
         flutterCli: flutter.path,
@@ -93,6 +102,7 @@ void main() {
       expect(dirs.flutter, p.normalize(p.absolute(flutter.path)));
       expect(dirs.android, p.normalize(p.absolute(android.path)));
       expect(dirs.ios, p.normalize(p.absolute(ios.path)));
+      expect(dirs.ohos, p.normalize(p.absolute(ohos.path)));
     });
 
     test('accepts absolute paths from yaml', () {
