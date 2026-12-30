@@ -104,15 +104,15 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          # Intel first: better free-pool hit rate than arm64 under capacity crunch.
+          # Self-hosted Mac mini (arm64) — avoids GitHub hosted macOS arm queue.
+          - target: macos-arm64
+            runner: [self-hosted, macOS, ARM64, macos-arm64]
+            architecture: arm64
+            archive_ext: tar.gz
+          # Intel still uses GitHub-hosted pool (no local Intel Mac).
           - target: macos-x64
             runner: macos-15-intel
             architecture: x64
-            archive_ext: tar.gz
-          # Pin macos-15; macos-latest (macos-26) is often worse for acquisition.
-          - target: macos-arm64
-            runner: macos-15
-            architecture: arm64
             archive_ext: tar.gz
 
     steps:
